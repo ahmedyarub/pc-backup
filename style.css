@@ -1,0 +1,4 @@
+body{font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:720px;margin:48px auto;padding:0 20px;color:#1f2328;background:#fff}
+h1{font-size:28px;margin-bottom:4px}h2{font-size:19px;margin-top:32px}p.sub{color:#59636e;margin-top:0}
+a{color:#0969da}footer{margin-top:48px;color:#59636e;font-size:14px}
+@media (prefers-color-scheme:dark){body{background:#0d1117;color:#e6edf3}p.sub,footer{color:#9198a1}a{color:#4493f8}}
