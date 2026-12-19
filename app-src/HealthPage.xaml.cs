@@ -17,7 +17,9 @@ public sealed record ReportView(string State, string Text)
     });
 }
 
-public sealed record HealthCheck(string State, string Title, string Detail, string ActionText = "", Action? Act = null)
+/// <param name="Action2Text">an optional second button, left of the first (e.g. "Open log" beside "Run again")</param>
+public sealed record HealthCheck(string State, string Title, string Detail, string ActionText = "", Action? Act = null,
+                                 string Action2Text = "", Action? Act2 = null)
 {
     public string Glyph => State switch { "ok" => "\uE73E", "bad" => "\uEA39", "warn" => "\uE7BA", _ => "\uE946" };
     public Brush Brush => (Brush)Application.Current.FindResource(State switch { "ok" => "Good", "bad" => "Bad", "warn" => "Warn", _ => "Info" });
@@ -343,7 +345,8 @@ public partial class HealthPage : UserControl
             else
                 list.Add(new(!drill.Ok ? "bad" : (DateTime.Now - drill.Finished).TotalDays > 35 ? "warn" : "ok", "Project restore drill",
                     $"{Fmt.When(drill.Finished)}: {drill.Summary}.",
-                    drill.Ok ? "Run again" : "Open log", drill.Ok ? () => { Launch("--drill"); _ = RecheckLater(); } : () => Proc.Open(drill.Log)));
+                    "Run again", () => { Launch("--drill"); _ = RecheckLater(); },
+                    !string.IsNullOrEmpty(drill.Log) ? "Open log" : "", !string.IsNullOrEmpty(drill.Log) ? () => Proc.Open(drill.Log) : null));
 
             // tests
             var t = Read(Paths.LastTest("drive"));
@@ -384,6 +387,11 @@ public partial class HealthPage : UserControl
             Status.Text = $"Checked {DateTime.Now:HH:mm}";
         }
         finally { checking = false; CheckBtn.IsEnabled = true; }
+    }
+
+    void CheckAction2_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is HealthCheck c) c.Act2?.Invoke();
     }
 
     void CheckAction_Click(object sender, RoutedEventArgs e)

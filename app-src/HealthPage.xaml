@@ -128,6 +128,8 @@
                     </Grid>
                     <Button DockPanel.Dock="Right" Content="{Binding ActionText}" Tag="{Binding}" Click="CheckAction_Click" VerticalAlignment="Center"
                             Visibility="{Binding ActionText, Converter={StaticResource NonEmptyToVisible}}"/>
+                    <Button DockPanel.Dock="Right" Content="{Binding Action2Text}" Tag="{Binding}" Click="CheckAction2_Click" VerticalAlignment="Center" Margin="0,0,8,0"
+                            Visibility="{Binding Action2Text, Converter={StaticResource NonEmptyToVisible}}"/>
                     <StackPanel VerticalAlignment="Center">
                       <TextBlock Text="{Binding Title}" FontWeight="SemiBold"/>
                       <TextBlock Text="{Binding Detail}" Style="{StaticResource Dim}" FontSize="12.5"/>
