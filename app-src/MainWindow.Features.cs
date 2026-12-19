@@ -222,7 +222,14 @@ public partial class MainWindow
             await Mailer.Send("Test e-mail", "This is a test from the Backup app. Alerts will arrive like this one.");
             MailText.Text = $"Sent to {AppSettings.Load().EmailTo}. Check the inbox (and spam).";
         }
-        catch (Exception x) { MailText.Text = "Failed: " + x.Message; }
+        catch (Exception x)
+        {
+            // SmtpException's own message is only "Failure sending mail."; the cause is in the inner exceptions
+            var chain = new List<string>();
+            for (Exception? e2 = x; e2 != null; e2 = e2.InnerException) chain.Add(e2.Message.Trim());
+            MailText.Text = "Failed: " + string.Join(" → ", chain.Distinct());
+            try { File.AppendAllText(Path.Combine(Paths.Logs, "app-errors.log"), $"{DateTime.Now:s} test e-mail: {x}\n"); } catch { }
+        }
     }
 
     async void Watchdog_Click(object sender, RoutedEventArgs e)
