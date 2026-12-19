@@ -460,6 +460,12 @@ public static class RecoveryMedia
         catch { return false; }
     }).ToList();
 
+    /// <summary>Veeam's Create Recovery Media puts its bare-metal-restore answer file in the stick's root.</summary>
+    public static bool IsVeeam(DriveInfo d)
+    {
+        try { return File.Exists(Path.Combine(d.RootDirectory.FullName, "BMRAnswerFile.xml")); } catch { return false; }
+    }
+
     public static void Record(DriveInfo d) =>
         File.WriteAllText(StateFile, JsonSerializer.Serialize(new Info(DateTime.Now, $"{d.VolumeLabel} ({d.Name.TrimEnd('\\')})", WindowsBuild())));
 

@@ -287,6 +287,13 @@ public partial class HealthPage : UserControl
             // recovery media
             var rm = RecoveryMedia.Load();
             var sticks = await Task.Run(RecoveryMedia.FindSticks);
+            // a stick with Veeam's own answer file is certainly Veeam's recovery media: record it without asking
+            // (only when none is on record: an outdated record may be this same old stick, which must still be remade)
+            if (rm == null && sticks.FirstOrDefault(RecoveryMedia.IsVeeam) is { } veeamStick)
+            {
+                RecoveryMedia.Record(veeamStick);
+                rm = RecoveryMedia.Load();
+            }
             var legacy = Path.Combine(Paths.Root, "recovery-media.txt");
             Action makeMedia = () =>
             {
