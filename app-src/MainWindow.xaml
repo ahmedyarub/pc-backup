@@ -560,8 +560,9 @@
                   <Button Content="Save" Style="{StaticResource Accent}" Margin="0,0,8,0" Click="MailSave_Click"/>
                   <Button Content="Send a test e-mail" Margin="0,0,8,0" Click="MailTest_Click"/>
                   <Button Content="Check now" Margin="0,0,8,0" Click="Watchdog_Click"/>
-                  <TextBlock x:Name="MailText" Style="{StaticResource Dim}" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 </StackPanel>
+                <!-- own line: inside the horizontal row it had unlimited width, so long errors ran off the window instead of wrapping -->
+                <TextBlock x:Name="MailText" Style="{StaticResource Dim}" Margin="0,8,0,0" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
 
