@@ -16,7 +16,8 @@
     <!-- ===== navigation ===== -->
     <DockPanel Margin="8,12,4,12">
       <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="12,4,0,18">
-        <Image Source="pack://application:,,,/backup.ico" Width="28" Height="28"/>
+        <!-- Source is set in code: an .ico in Source shows only its first frame (16x16 here), blurred when scaled up -->
+        <Image x:Name="Logo" Width="28" Height="28" RenderOptions.BitmapScalingMode="HighQuality"/>
         <TextBlock Text="Backup" FontSize="18" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
       <TextBlock x:Name="AdminNote" DockPanel.Dock="Bottom" Style="{StaticResource Dim}" FontSize="11" Margin="12,0"/>

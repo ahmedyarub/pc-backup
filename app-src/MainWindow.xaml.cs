@@ -36,6 +36,10 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // the largest frame of the icon (256 px), scaled down: sharp at any display scaling
+        Logo.Source = System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri("pack://application:,,,/backup.ico"),
+            System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad)
+            .Frames.MaxBy(f => f.PixelWidth);
         for (int h = 0; h < 24; h++) HourPick.Items.Add(h.ToString("00"));
         foreach (var m in new[] { 0, 15, 30, 45 }) MinPick.Items.Add(m.ToString("00"));
         foreach (var s in new[] { 10, 30, 60, 120 }) CountPick.Items.Add($"{s} seconds");
