@@ -20,17 +20,40 @@ public partial class RunWindow : Window
         InitializeComponent();
         this.runner = runner;
         this.closeWhenDone = closeWhenDone;
-        runner.Changed += p => Dispatcher.BeginInvoke(() => Show(p));
-        runner.LogLine += l => Dispatcher.BeginInvoke(() =>
-        {
-            if (LogBox.LineCount > 4000) LogBox.Clear();
-            LogBox.AppendText(l + Environment.NewLine);
-            LogBox.ScrollToEnd();
-        });
+        // Tools can print thousands of lines a second (kopia's estimate prints one per folder). Queuing a UI update per
+        // line froze the window and piled up memory, so lines and progress are collected here and drawn 4 times a second.
+        runner.Changed += p => Volatile.Write(ref pendingProg, p);
+        runner.LogLine += l => pending.Enqueue(l);
+        uiTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(250), DispatcherPriority.Background, (_, _) => Flush(), Dispatcher);
+        uiTimer.Start();
+        Closed += (_, _) => uiTimer.Stop();
         // A scheduled run starts minimised to the taskbar (its progress shows on the taskbar button).
         if (closeWhenDone) WindowState = WindowState.Minimized;
         CancelBtn.Content = $"Cancel {Noun}";
         Head.Text = Runner.Heading(runner.Kind, Runner.Title(runner.Kind));
+    }
+
+    readonly System.Collections.Concurrent.ConcurrentQueue<string> pending = new();
+    Progress? pendingProg; // written by the run's thread, taken by the UI timer
+    readonly DispatcherTimer uiTimer;
+    /// <summary>The lines in the log box: at most MaxLines, cut back to KeepLines (whole log: Open log).</summary>
+    readonly Queue<string> shown = new();
+    const int MaxLines = 3000, KeepLines = 2000;
+
+    /// <summary>Draws what arrived since the last tick: the latest progress, and new log lines in one append.</summary>
+    void Flush()
+    {
+        if (Interlocked.Exchange(ref pendingProg, null) is { } p) Show(p);
+        if (pending.IsEmpty) return;
+        var fresh = new System.Text.StringBuilder();
+        while (pending.TryDequeue(out var l)) { shown.Enqueue(l); fresh.Append(l).Append(Environment.NewLine); }
+        if (shown.Count > MaxLines)
+        {
+            while (shown.Count > KeepLines) shown.Dequeue();
+            LogBox.Text = string.Join(Environment.NewLine, shown) + Environment.NewLine;
+        }
+        else LogBox.AppendText(fresh.ToString());
+        LogBox.ScrollToEnd();
     }
 
     string Noun => Runner.Noun(runner.Kind);
@@ -120,6 +143,7 @@ public partial class RunWindow : Window
         running = true;
         bool ok = await Task.Run(() => runner.RunAsync(cts.Token));
         running = false;
+        Flush(); // the last lines and progress, before the final state is drawn
         finishedAt = DateTime.Now;
         finalOk = ok && !cts.IsCancellationRequested;
         DrawSteps(finalOk);
