@@ -2,6 +2,7 @@
 # Only source, scripts, docs and the GitHub Pages files are published; everything else here is personal
 # (logs, settings, run state, Kopia configs, backup-plan.json, the emergency sheet, app lists) and stays out.
 /*
+!/LICENSE
 !/.gitignore
 !/.nojekyll
 !/README.md

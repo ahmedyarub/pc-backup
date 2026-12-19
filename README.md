@@ -55,3 +55,7 @@ The `.ps1` scripts still work on their own and go into the SSD's restore kit tog
 Google sign-in: use your own OAuth client (Google Cloud project, Drive API enabled, OAuth client of type
 "Desktop app", publishing status "In production" so the token does not expire after 7 days). rclone's shared
 client is often rate-limited ("Error 403: rate_limit_exceeded").
+
+## Licence
+
+[MIT](LICENSE).
