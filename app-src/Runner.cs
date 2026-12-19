@@ -666,7 +666,7 @@ public sealed class Runner
         if (latest.Count > 0)
         {
             var v = await ToolResult(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "verify",
-                $"--verify-files-percent={pct.ToString(System.Globalization.CultureInfo.InvariantCulture)}", "--file-parallelism=8", "--parallel=8" }
+                $"--verify-files-percent={pct.ToString(System.Globalization.CultureInfo.InvariantCulture)}", $"--file-parallelism={KopiaLs.Parallel(cfg)}", "--parallel=8" } // file reads: see KopiaLs.Parallel
                 .Concat(latest.Select(s => s.Id)), ct);
             if (v.Ok) Say(ReportLine.Pass, pct == 0 ? "Every piece of the latest backups is present" : $"Stored data checks out ({pct}% of the files read back and decrypted)");
             else { Say(ReportLine.Fail, "Problems in the stored data: " + LastLine(v)); failed.Add("stored data"); }
@@ -700,7 +700,7 @@ public sealed class Runner
             Say(ReportLine.Pass, "Wrote a test backup (3 files, 2.1 MB)");
 
             Directory.CreateDirectory(Path.GetDirectoryName(back)!);
-            var r = await ToolResult(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", id, back }, ct);
+            var r = await ToolResult(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", id, back, KopiaLs.ParallelArg(cfg) }, ct);
             if (!r.Ok) { Say(ReportLine.Fail, "Could not restore the test backup: " + LastLine(r)); failed.Add("restoring"); return; }
             int ok = files.Count(kv => File.Exists(Path.Combine(back, kv.Key)) && Hash(Path.Combine(back, kv.Key)) == kv.Value);
             if (ok == files.Count) Say(ReportLine.Pass, "Restored it, and every file is byte-for-byte identical");
@@ -732,7 +732,7 @@ public sealed class Runner
                 if (pick == null) { Log($"   no file found in {snap.SourcePath}"); continue; }
                 var (rel, size) = pick.Value;
                 var target = Path.Combine(tmp, $"{n}-{Path.GetFileName(rel)}");
-                var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", snap.RootObj + "/" + rel, target }, null, null, ct);
+                var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", snap.RootObj + "/" + rel, target, KopiaLs.ParallelArg(cfg) }, null, null, ct);
                 string shown = $"{snap.SourcePath.TrimEnd('\\', '/')}{(snap.IsLinux ? "/" : "\\")}{(snap.IsLinux ? rel : rel.Replace('/', '\\'))}";
                 if (!r.Ok || !File.Exists(target)) { bad++; Say(ReportLine.Fail, $"Could not restore {shown}: {LastLine(r)}"); continue; }
                 if (new FileInfo(target).Length != size) { bad++; Say(ReportLine.Fail, $"{shown}: restored size differs from the backup's record"); continue; }

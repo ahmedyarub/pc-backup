@@ -32,8 +32,11 @@ Easiest: Start menu → **Backup** → **Restore**: pick Google Drive or the SSD
 ```powershell
 kopia snapshot list E:\                      # or C:\Users\FiFo, D:\
 kopia mount <snapshot-id> Z:                 # browse it as drive Z:, copy what you need, then Ctrl+C
-kopia snapshot restore <snapshot-id>\path\to\folder E:\restored\folder
+kopia snapshot restore <snapshot-id>\path\to\folder E:\restored\folder --parallel=32
 ```
+
+From Google Drive, add `--parallel=32` to every restore: Kopia looks each file up on Drive afresh (6–8 s per
+read), and 32 reads at a time restore about 4× faster than Kopia's default of 8. From the SSD it makes no difference.
 
 KopiaUI (`scoop install extras/kopiaui`) does the same with a browser view. WSL files: same commands inside WSL
 as root, e.g. `wsl -u root /home/ahmed/.local/bin/kopia snapshot list`.
@@ -45,7 +48,7 @@ as root, e.g. `wsl -u root /home/ahmed/.local/bin/kopia snapshot list`.
    recovery USB (boot menu key at power-on) → *Bare Metal Recovery* → *Local storage* → pick `X:\VeeamImages` on
    the external SSD (if the SSD is lost: on another PC connect Kopia to the Drive repository as in step 4, then
    `kopia snapshot list --all` → the newest snapshot of `X:\VeeamImages` →
-   `kopia snapshot restore <snapshot-id> <disk>:\VeeamImages` onto any USB disk with ~400 GB free, and point Veeam
+   `kopia snapshot restore <snapshot-id> <disk>:\VeeamImages --parallel=32` onto any USB disk with ~400 GB free, and point Veeam
    at that) → restore C: onto the new SSD → reboot.
    You now have Windows, apps, drivers and settings as of the image's date.
 3. **If it was D: or E:**: restore that volume from the same image set if it is in it (Veeam → *Volume Level
@@ -57,7 +60,7 @@ as root, e.g. `wsl -u root /home/ahmed/.local/bin/kopia snapshot list`.
    # or from the SSD
    kopia repository connect filesystem --path X:\kopia-full
    kopia snapshot list --all
-   kopia snapshot restore <snapshot-id> E:\        # repeat per source; restores over the image's older files
+   kopia snapshot restore <snapshot-id> E:\ --parallel=32   # repeat per source; restores over the image's older files
    ```
 5. WSL: if the distro is gone, import the newest WSL export if you keep one, or install Ubuntu from the Store, then
    inside it, as root: connect to the repository the same way and `kopia snapshot restore <id> /home/ahmed`.

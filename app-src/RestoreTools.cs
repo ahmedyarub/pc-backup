@@ -89,6 +89,18 @@ static class KopiaLs
         return local.StartsWith(s, StringComparison.OrdinalIgnoreCase) ? local[s.Length..].Replace('\\', '/') : null;
     }
 
+    /// <summary>
+    /// How many reads Kopia runs at once against a repository. Kopia 0.23.1's rclone storage tells rclone to forget its
+    /// folder cache before every read (repo/blob/rclone/rclone_storage.go, GetBlob → vfs/forget), so each read on Drive
+    /// first re-lists the repository's 4,096 shard folders: 6-8 s for a read of a few hundred bytes. Running more reads
+    /// at once hides that wait: measured 2026-12-19, 32 at a time restored 363 git objects 3.75x faster than Kopia's
+    /// default 8 (2.63 vs 0.70 reads/s), with no errors. The SSD repository is local, so it keeps the default.
+    /// </summary>
+    public static int Parallel(string cfg) =>
+        string.Equals(Path.GetFullPath(cfg), Path.GetFullPath(Paths.DriveConfig), StringComparison.OrdinalIgnoreCase) ? 32 : 8;
+
+    public static string ParallelArg(string cfg) => "--parallel=" + Parallel(cfg);
+
     /// <summary>Kopia restore options that make it print "Processed 5 (1 KB) of 10 (10.5 KB) 105.1 B/s (9.3%) remaining 1m30s." every second.</summary>
     public static readonly string[] ProgressArgs = { "--progress", "--progress-update-interval=1s" };
 
@@ -99,7 +111,7 @@ static class KopiaLs
     {
         using var act = announce ? new RunningTask("Restoring " + Path.GetFileName(dest.TrimEnd('\\', '/')), key: null) : null;
         var r = await Proc.RunAsync(Paths.Kopia,
-            new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files" }.Concat(ProgressArgs), // not "=true": Kopia 0.23.1 misreads it
+            new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files", ParallelArg(cfg) }.Concat(ProgressArgs), // not "=true": Kopia 0.23.1 misreads it
             line =>
             {
                 var text = line.TrimStart('\r').Trim();

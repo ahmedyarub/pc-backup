@@ -537,7 +537,8 @@ public partial class MainWindow : Window
                 var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", RepoCfg, "snapshot", "restore", src, dst,
                         // on/off options as --x / --no-x: Kopia 0.23.1 misreads "--x=true" in restore and fails with
                         // "restore requires a source and targetpath or placeholders"
-                        overwrite ? "--overwrite-files" : "--no-overwrite-files", overwrite ? "--no-skip-existing" : "--skip-existing" }
+                        overwrite ? "--overwrite-files" : "--no-overwrite-files", overwrite ? "--no-skip-existing" : "--skip-existing",
+                        KopiaLs.ParallelArg(RepoCfg) }
                         .Concat(KopiaLs.ProgressArgs),
                     line =>
                     {
