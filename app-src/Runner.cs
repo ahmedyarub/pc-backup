@@ -335,10 +335,11 @@ public sealed class Runner
             var left = ToolLeft.Match(text);
             if (left.Success) toolLeft = Fmt.ParseDuration(left.Groups[1].Success ? left.Groups[1].Value : left.Groups[2].Value)?.TotalSeconds;
             if (line.StartsWith('\r') || text.Contains(" hashing, ") || text.StartsWith("Transferred:") || (m.Success && text.Contains("ETA "))
-                || VerifyLine.IsMatch(text))
+                || VerifyLine.IsMatch(text) || text.StartsWith("Analyzing ")) // "Analyzing <folder>..." per folder from snapshot estimate
             {
                 // a progress redraw: shown above the log, not added to it (the last one is logged when the tool ends)
-                prog.Detail = lastProgress = Tidy(text); // only progress lines: paths elsewhere may contain numbers
+                // only progress lines: paths elsewhere may contain numbers (and "Analyzing" lines are a path)
+                prog.Detail = lastProgress = text.StartsWith("Analyzing ") ? text : Tidy(text);
                 Publish();
             }
             else if (echo)
