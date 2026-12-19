@@ -207,14 +207,75 @@ public static class Mailer
 
     public static bool Configured => AppSettings.Load() is { EmailTo.Length: > 0, SmtpUser.Length: > 0 } && Secrets.Load(CredTarget) is { Length: > 0 };
 
+    /// <summary>
+    /// Sends one plain-text message over SMTP with STARTTLS and AUTH PLAIN. Written by hand instead of SmtpClient,
+    /// which hides the server's reply when the login is refused (Gmail then closes the connection and SmtpClient only
+    /// reports "Failure sending mail"). Any refusal throws with the server's own words.
+    /// </summary>
     public static async Task Send(string subject, string body)
     {
         var s = AppSettings.Load();
         var pw = Secrets.Load(CredTarget) ?? throw new Exception("No app password saved");
-        using var client = new SmtpClient(s.SmtpHost, s.SmtpPort) { EnableSsl = true, Credentials = new NetworkCredential(s.SmtpUser, pw) };
-        using var msg = new MailMessage(s.SmtpUser, s.EmailTo, "[Backup] " + subject, body + "\n\n— the Backup app on " + Environment.MachineName);
-        await client.SendMailAsync(msg);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = cts.Token;
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(s.SmtpHost, s.SmtpPort, ct);
+        Stream stream = tcp.GetStream();
+        var utf8 = new UTF8Encoding(false);
+        var reader = new StreamReader(stream, utf8);
+        var writer = new StreamWriter(stream, utf8) { NewLine = "\r\n", AutoFlush = true };
+
+        async Task<string> Reply(string step, params int[] ok)
+        {
+            var lines = new List<string>();
+            string? l;
+            do
+            {
+                l = await reader.ReadLineAsync(ct) ?? throw new Exception($"{step}: the server closed the connection");
+                lines.Add(l);
+            } while (l.Length > 3 && l[3] == '-');
+            int code = int.TryParse(l[..3], out var c) ? c : 0;
+            var text = string.Join(" ", lines.Select(x => x.Length > 4 ? x[4..] : x));
+            if (!ok.Contains(code)) throw new Exception($"{step}: the server said {code} {text}");
+            return text;
+        }
+        async Task Cmd(string line, string step, params int[] ok) { await writer.WriteLineAsync(line); await Reply(step, ok); }
+
+        await Reply("Connecting", 220);
+        await Cmd("EHLO " + Environment.MachineName, "Greeting", 250);
+        await Cmd("STARTTLS", "Starting encryption", 220);
+        var ssl = new System.Net.Security.SslStream(stream);
+        await ssl.AuthenticateAsClientAsync(s.SmtpHost);
+        stream = ssl;
+        reader = new StreamReader(stream, utf8);
+        writer = new StreamWriter(stream, utf8) { NewLine = "\r\n", AutoFlush = true };
+        await Cmd("EHLO " + Environment.MachineName, "Greeting after encryption", 250);
+        var token = Convert.ToBase64String(utf8.GetBytes($"\0{s.SmtpUser}\0{pw}"));
+        await Cmd("AUTH PLAIN " + token, "Signing in", 235);
+        await Cmd($"MAIL FROM:<{s.SmtpUser}>", "Sender", 250);
+        await Cmd($"RCPT TO:<{s.EmailTo}>", "Recipient", 250, 251);
+        await Cmd("DATA", "Message", 354);
+
+        static string B64(string x) => Convert.ToBase64String(Encoding.UTF8.GetBytes(x));
+        var text = body + "\n\n— the Backup app on " + Environment.MachineName;
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(text.Replace("\r\n", "\n").Replace("\n", "\r\n")));
+        var msg = new StringBuilder()
+            .Append($"From: Backup <{s.SmtpUser}>\r\n")
+            .Append($"To: <{s.EmailTo}>\r\n")
+            .Append($"Subject: =?UTF-8?B?{B64("[Backup] " + subject)}?=\r\n")
+            .Append("Date: " + MailDate(DateTimeOffset.Now) + "\r\n")
+            .Append($"Message-ID: <{Guid.NewGuid():N}@{Environment.MachineName}>\r\n")
+            .Append("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n");
+        for (int i = 0; i < b64.Length; i += 76) msg.Append(b64.AsSpan(i, Math.Min(76, b64.Length - i))).Append("\r\n");
+        msg.Append(".");
+        await Cmd(msg.ToString(), "Sending the message", 250);
+        try { await writer.WriteLineAsync("QUIT"); } catch { }
     }
+
+    /// <summary>RFC 5322 date, e.g. "Sat, 19 Dec 2026 09:15:02 -0300".</summary>
+    static string MailDate(DateTimeOffset t) =>
+        t.ToString("ddd, dd MMM yyyy HH:mm:ss ", System.Globalization.CultureInfo.InvariantCulture) +
+        (t.Offset < TimeSpan.Zero ? "-" : "+") + t.Offset.ToString("hhmm");
 
     /// <summary>Sends an alert once per key per day; logs to alerts.log either way.</summary>
     public static async Task Alert(string key, string subject, string body)
