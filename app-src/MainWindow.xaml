@@ -52,7 +52,16 @@
             <TextBlock x:Name="RunPct" DockPanel.Dock="Right" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="16,0,0,0"/>
             <StackPanel>
               <TextBlock x:Name="RunHead" FontWeight="SemiBold"/>
-              <ProgressBar x:Name="RunBar" Height="4" Maximum="100" Margin="0,8"/>
+              <!-- own bar: the Fluent ProgressBar draws its fill in the Windows accent colour, which can be the same grey as its track -->
+              <Border Height="6" CornerRadius="3" Margin="0,9" Background="{DynamicResource ControlStrongFillColorDisabledBrush}" ClipToBounds="True">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="RunBarDone" Width="0*"/>
+                    <ColumnDefinition x:Name="RunBarLeft" Width="100*"/>
+                  </Grid.ColumnDefinitions>
+                  <Border CornerRadius="3" Background="{StaticResource Info}"/>
+                </Grid>
+              </Border>
               <TextBlock x:Name="RunEta" FontWeight="SemiBold" Margin="0,0,0,2" Visibility="Collapsed"/>
               <TextBlock x:Name="RunDetail" Style="{StaticResource Dim}" FontSize="11.5" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
             </StackPanel>

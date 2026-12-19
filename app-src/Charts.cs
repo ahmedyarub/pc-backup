@@ -307,13 +307,7 @@ public sealed class Heatmap : ChartBase
                 if (day > today) continue;
                 var r = new Rect(left + w * (cell + gap), d * (cell + gap), cell, cell);
                 Days.TryGetValue(day, out var v);
-                Brush b = v.state switch
-                {
-                    "ok" => (Brush)Application.Current.FindResource("Good"),
-                    "warn" => (Brush)Application.Current.FindResource("Warn"),
-                    "fail" => (Brush)Application.Current.FindResource("Bad"),
-                    _ => Palette.Grid,
-                };
+                Brush b = NightHistory.StateBrush(v.state);
                 dc.DrawRoundedRectangle(b, day == today ? new Pen(Palette.Text, 1) : null, r, 3, 3);
                 if (day.Day == 1 || (w == 0 && d == 0)) dc.DrawText(Txt(day.ToString("MMM"), 10), new Point(r.Left, 7 * (cell + gap) + 2));
                 if (Mouse is { } m && r.Contains(m)) hit = (day, r, v.state ?? "", v.tip ?? "No backup");

@@ -43,6 +43,10 @@ public sealed class Progress
 
     /// <summary>Expected length of each step in seconds (from earlier runs), used to weight the overall bar.</summary>
     public double[]? Weights { get; set; }
+    /// <summary>Steps of this run that no earlier run had, so they have no expected length.</summary>
+    public int Untimed { get; set; }
+    /// <summary>Of those, how many are still to come.</summary>
+    public int UntimedLeft { get; set; }
     public DateTime StepStarted { get; set; }
     /// <summary>Expected end of the whole run, when it can be estimated.</summary>
     public DateTime? Eta { get; set; }
@@ -67,7 +71,8 @@ public sealed class Progress
     {
         get
         {
-            if (Eta is { } e) return $"{Fmt.Left(e - DateTime.Now)} left · done around {e:HH:mm}";
+            if (Eta is { } e) return $"{Fmt.Left(e - DateTime.Now)} left · done around {e:HH:mm}" +
+                (UntimedLeft > 0 ? $" (plus {UntimedLeft} step{(UntimedLeft > 1 ? "s" : "")} never timed before)" : "");
             if (StepEta is { } s) return $"this step: {Fmt.Left(s - DateTime.Now)} left (no earlier run to estimate the rest)";
             return "";
         }
@@ -196,10 +201,13 @@ public sealed class Runner
         var known = estimates.Where(e => e != null).Select(e => e!.Value).ToList();
         if (known.Count > 0)
         {
-            double fill = known.Average();
-            prog.Weights = estimates.Select(e => Math.Max(1, e ?? fill)).ToArray();
+            // a step no earlier run had (e.g. a newly added one) counts as nothing in the estimate and is named as such
+            prog.Weights = estimates.Select(e => Math.Max(1, e ?? 0)).ToArray();
+            prog.Untimed = estimates.Count(e => e == null);
+            var untimed = names.Where((n, k) => estimates[k] == null).ToList();
+            Log($"Expected: {Fmt.Left(TimeSpan.FromSeconds(known.Sum()))} (from earlier runs" +
+                (untimed.Count > 0 ? $"; not counting {string.Join(", ", untimed)}, which no earlier run had)" : ")"));
         }
-        if (known.Count > 0) Log($"Expected: about {Fmt.Left(TimeSpan.FromSeconds(estimates.Sum(e => e ?? 0)))} (from earlier runs)");
         else SizeWeights(names);
     }
 
@@ -270,7 +278,9 @@ public sealed class Runner
         if (cur == null && estimates[i] is { } est) cur = Math.Max(est - elapsed, 15);
         var rest = estimates.Skip(i + 1).ToList();
         prog.StepEta = cur is { } c ? DateTime.Now.AddSeconds(c) : null;
-        prog.Eta = cur is { } c2 && rest.All(r => r != null) ? DateTime.Now.AddSeconds(c2 + rest.Sum(r => r!.Value)) : null;
+        bool timed = estimates.Any(e => e != null);
+        prog.Eta = cur is { } c2 && timed ? DateTime.Now.AddSeconds(c2 + rest.Sum(r => r ?? 0)) : null;
+        prog.UntimedLeft = rest.Count(r => r == null);
         if (prog.Eta == null && sizeMode && prog.Weights is { } w && i < w.Length)
         {
             double frac = (prog.Percent ?? 0) / 100, restGb = w.Skip(i + 1).Sum();

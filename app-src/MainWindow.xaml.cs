@@ -133,7 +133,9 @@ public partial class MainWindow : Window
         {
             RunBanner.Visibility = Visibility.Visible;
             RunHead.Text = $"Backing up to {Runner.Place(p.Kind)}: step {p.StepIndex + 1} of {p.StepCount}, {p.Step}";
-            RunBar.Value = p.Overall;
+            double pct = Math.Clamp(p.Overall, 0, 100);
+            RunBarDone.Width = new GridLength(pct, GridUnitType.Star);
+            RunBarLeft.Width = new GridLength(100 - pct, GridUnitType.Star);
             RunPct.Text = $"{p.Overall:0}%";
             RunEta.Text = p.EtaText;
             RunEta.Visibility = p.EtaText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

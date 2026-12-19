@@ -12,6 +12,7 @@ public static class NightHistory
     public static Dictionary<DateTime, (string state, string tip)> Load()
     {
         var days = new Dictionary<DateTime, (string state, string tip)>();
+        string? live = Progress.Load()?.Log; // the run going on now has no result yet
         try
         {
             foreach (var f in new DirectoryInfo(Paths.Logs).GetFiles("nightly-*.log").OrderBy(f => f.Name))
@@ -28,7 +29,9 @@ public static class NightHistory
                 var done = Regex.Match(tail, @"Done: (.+)");
                 var result = done.Success ? done.Groups[1].Value.Trim() : "did not finish";
                 var lr = new LastRun(result, when, f.FullName);
-                string state = lr.Ok ? "ok" : lr.OnlyImagesFailed || result == "cancelled" ? "warn" : "fail";
+                string state = !done.Success && string.Equals(live, f.FullName, StringComparison.OrdinalIgnoreCase) ? "run"
+                             : lr.Ok ? "ok" : lr.OnlyImagesFailed || result == "cancelled" ? "warn" : "fail";
+                if (state == "run") { if (!days.ContainsKey(when.Date)) days[when.Date] = (state, $"{when:HH:mm}: running now"); continue; }
                 if (!days.TryGetValue(when.Date, out var prev) || Rank(state) > Rank(prev.state))
                     days[when.Date] = (state, $"{when:HH:mm}: {lr.Plain}");
             }
@@ -46,7 +49,7 @@ public static class NightHistory
         for (var d = DateTime.Today; streak < 3650; d = d.AddDays(-1))
         {
             if (days.TryGetValue(d, out var v) && v.state == "ok") streak++;
-            else if (d == DateTime.Today && !days.ContainsKey(d)) continue;
+            else if (d == DateTime.Today && (!days.TryGetValue(d, out var t) || t.state == "run")) continue;
             else break;
         }
         return streak;
@@ -57,6 +60,7 @@ public static class NightHistory
         "ok" => (Brush)Application.Current.FindResource("Good"),
         "warn" => (Brush)Application.Current.FindResource("Warn"),
         "fail" => (Brush)Application.Current.FindResource("Bad"),
+        "run" => (Brush)Application.Current.FindResource("Info"),
         _ => Palette.Grid,
     };
 }
