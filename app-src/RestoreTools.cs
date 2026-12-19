@@ -93,7 +93,7 @@ static class KopiaLs
     public static async Task<RunResult> Restore(string cfg, string obj, string dest, CancellationToken ct = default, bool announce = true)
     {
         using var act = announce ? new RunningTask("Restoring " + Path.GetFileName(dest.TrimEnd('\\', '/'))) : null;
-        return await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files=true" },
+        return await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files" }, // not "=true": Kopia 0.23.1 misreads it
             line => act?.Update(KopiaPercent(line), line.TrimStart('\r').Trim()), null, ct);
     }
 

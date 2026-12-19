@@ -534,7 +534,9 @@ public partial class MainWindow : Window
                 RestoreStatus.Text = $"Restoring to {dst}…";
                 using var act = new RunningTask("Restoring " + Path.GetFileName(dst.TrimEnd('\\')));
                 var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", RepoCfg, "snapshot", "restore", src, dst,
-                        $"--overwrite-files={(overwrite ? "true" : "false")}", "--skip-existing=" + (overwrite ? "false" : "true") },
+                        // on/off options as --x / --no-x: Kopia 0.23.1 misreads "--x=true" in restore and fails with
+                        // "restore requires a source and targetpath or placeholders"
+                        overwrite ? "--overwrite-files" : "--no-overwrite-files", overwrite ? "--no-skip-existing" : "--skip-existing" },
                     line =>
                     {
                         var text = line.TrimStart('\r').Trim();
