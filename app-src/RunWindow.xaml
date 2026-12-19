@@ -1,0 +1,54 @@
+<Window x:Class="BackupApp.RunWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Backup" Width="860" Height="520" MinWidth="640" MinHeight="340"
+        WindowStartupLocation="CenterScreen" Icon="pack://application:,,,/backup.ico">
+  <Window.TaskbarItemInfo>
+    <TaskbarItemInfo x:Name="Taskbar" ProgressState="Indeterminate"/>
+  </Window.TaskbarItemInfo>
+  <Grid Margin="24,20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <DockPanel>
+      <TextBlock x:Name="Pct" DockPanel.Dock="Right" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Bottom"/>
+      <StackPanel>
+        <TextBlock x:Name="Head" FontSize="20" FontWeight="SemiBold" Text="Backing up"/>
+        <TextBlock x:Name="StepText" Style="{StaticResource Dim}" Margin="0,2,0,0"/>
+      </StackPanel>
+    </DockPanel>
+
+    <ProgressBar x:Name="Bar" Grid.Row="1" Height="6" Margin="0,14,0,6" Maximum="100" IsIndeterminate="True"/>
+    <TextBlock x:Name="Detail" Grid.Row="2" Style="{StaticResource Dim}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5"
+               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+
+    <Grid Grid.Row="3" Margin="0,12,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="250"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <!-- steps: done (tick), running (filled dot), still to come (ring), each with how long it took -->
+      <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,12,0">
+        <StackPanel x:Name="StepList"/>
+      </ScrollViewer>
+      <Border Grid.Column="1" CornerRadius="6" BorderThickness="1"
+              BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}">
+        <TextBox x:Name="LogBox" IsReadOnly="True" BorderThickness="0" Background="Transparent" FontFamily="Cascadia Mono, Consolas"
+                 FontSize="11.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
+      </Border>
+    </Grid>
+
+    <DockPanel Grid.Row="4" Margin="0,14,0,0">
+      <Button x:Name="OpenLog" Content="Open log" Click="OpenLog_Click"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="HideBtn" Content="Hide" MinWidth="90" Margin="0,0,8,0" Click="Hide_Click"/>
+        <Button x:Name="CancelBtn" Content="Cancel backup" MinWidth="120" Click="Cancel_Click"/>
+      </StackPanel>
+    </DockPanel>
+  </Grid>
+</Window>

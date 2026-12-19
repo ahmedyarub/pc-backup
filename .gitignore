@@ -1,0 +1,16 @@
+# E:\Backup is both the live backup folder and this repository's working copy.
+# Only source, scripts, docs and the GitHub Pages files are published; everything else here is personal
+# (logs, settings, run state, Kopia configs, backup-plan.json, the emergency sheet, app lists) and stays out.
+/*
+!/.gitignore
+!/.nojekyll
+!/README.md
+!/RESTORE.md
+!/index.html
+!/privacy.html
+!/style.css
+!/*.ps1
+!/*.sh
+!/app-src/
+/app-src/bin/
+/app-src/obj/

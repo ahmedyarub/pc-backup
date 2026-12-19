@@ -1,0 +1,136 @@
+<UserControl x:Class="BackupApp.InsightsPage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:BackupApp">
+  <UserControl.Resources>
+    <Style x:Key="TileLabel" TargetType="TextBlock" BasedOn="{StaticResource Dim}">
+      <Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="TileValue" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="24"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Margin" Value="0,4,0,2"/>
+    </Style>
+  </UserControl.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="32,24,32,32">
+      <DockPanel Margin="0,0,0,16">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <ComboBox x:Name="RepoPick" Width="170" Margin="0,0,8,0" SelectionChanged="RepoPick_SelectionChanged">
+            <ComboBoxItem Content="Google Drive" IsSelected="True"/>
+            <ComboBoxItem Content="External SSD"/>
+          </ComboBox>
+          <Button Click="Refresh_Click" ToolTip="Read the backup again (F5)">
+            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE72C;" Margin="0,0,8,0"/><TextBlock Text="Refresh"/></StackPanel>
+          </Button>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Style="{StaticResource H1}" Text="Insights" Margin="0"/>
+          <TextBlock x:Name="Status" Style="{StaticResource Dim}" Margin="0,4,0,0"/>
+        </StackPanel>
+      </DockPanel>
+
+      <!-- tiles -->
+      <UniformGrid Columns="5" Margin="-6,0,-6,6">
+        <Border Style="{StaticResource Card}" Margin="6,0,6,6">
+          <StackPanel><TextBlock Style="{StaticResource TileLabel}" Text="Protected data"/><TextBlock x:Name="TData" Style="{StaticResource TileValue}" Text="–"/><TextBlock x:Name="TDataSub" Style="{StaticResource TileLabel}"/></StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,6">
+          <StackPanel><TextBlock Style="{StaticResource TileLabel}" Text="Files"/><TextBlock x:Name="TFiles" Style="{StaticResource TileValue}" Text="–"/><TextBlock x:Name="TFilesSub" Style="{StaticResource TileLabel}"/></StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,6">
+          <StackPanel><TextBlock Style="{StaticResource TileLabel}" Text="Versions stored"/><TextBlock x:Name="TVersions" Style="{StaticResource TileValue}" Text="–"/><TextBlock x:Name="TVersionsSub" Style="{StaticResource TileLabel}"/></StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,6">
+          <StackPanel><TextBlock Style="{StaticResource TileLabel}" Text="History goes back to"/><TextBlock x:Name="TOldest" Style="{StaticResource TileValue}" Text="–"/><TextBlock x:Name="TOldestSub" Style="{StaticResource TileLabel}"/></StackPanel>
+        </Border>
+        <Border Style="{StaticResource Card}" Margin="6,0,6,6">
+          <StackPanel><TextBlock Style="{StaticResource TileLabel}" Text="Space it takes"/><TextBlock x:Name="TStored" Style="{StaticResource TileValue}" Text="–"/><TextBlock x:Name="TStoredSub" Style="{StaticResource TileLabel}" TextWrapping="Wrap"/></StackPanel>
+        </Border>
+      </UniformGrid>
+
+      <!-- size over time -->
+      <Border Style="{StaticResource Card}">
+        <StackPanel>
+          <DockPanel>
+            <ToggleButton x:Name="TableToggle" DockPanel.Dock="Right" Content="Table" Click="TableToggle_Click" ToolTip="Show the numbers as a table"/>
+            <TextBlock Style="{StaticResource H2}" Text="Size of each source over time"/>
+          </DockPanel>
+          <WrapPanel x:Name="Legend" Margin="0,4,0,8"/>
+          <local:LineChart x:Name="SizeChart" Height="260"/>
+          <DataGrid x:Name="SnapTable" Height="300" Visibility="Collapsed" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="None">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="When" Binding="{Binding When}" Width="140"/>
+              <DataGridTextColumn Header="Source" Binding="{Binding Source}" Width="*"/>
+              <DataGridTextColumn Header="Size" Binding="{Binding SizeText}" Width="100"/>
+              <DataGridTextColumn Header="Files" Binding="{Binding FilesText}" Width="110"/>
+              <DataGridTextColumn Header="Read this time" Binding="{Binding ChangedText}" Width="120"/>
+              <DataGridTextColumn Header="Took" Binding="{Binding Duration}" Width="80"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </StackPanel>
+      </Border>
+
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock Style="{StaticResource H2}" Text="Files read per backup"/>
+            <TextBlock Style="{StaticResource Dim}" FontSize="12" Text="New or changed files that had to be read and stored, all sources together." Margin="0,0,0,8"/>
+            <local:BarChart x:Name="ChangeChart" Height="200"/>
+          </StackPanel>
+        </Border>
+        <Border Grid.Column="2" Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock Style="{StaticResource H2}" Text="Nightly results"/>
+            <TextBlock x:Name="StreakText" Style="{StaticResource Dim}" FontSize="12" Margin="0,0,0,10"/>
+            <local:Heatmap x:Name="Calendar"/>
+            <StackPanel Orientation="Horizontal" Margin="30,6,0,0">
+              <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{StaticResource Good}"/><TextBlock Text=" Completed   " Style="{StaticResource Dim}" FontSize="11.5"/>
+              <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{StaticResource Warn}"/><TextBlock Text=" Partly or cancelled   " Style="{StaticResource Dim}" FontSize="11.5"/>
+              <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{StaticResource Bad}"/><TextBlock Text=" Failed" Style="{StaticResource Dim}" FontSize="11.5"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+
+      <!-- biggest folders -->
+      <Border Style="{StaticResource Card}">
+        <StackPanel>
+          <DockPanel>
+            <ComboBox x:Name="FolderSource" DockPanel.Dock="Right" Width="220" SelectionChanged="FolderSource_SelectionChanged"/>
+            <TextBlock Style="{StaticResource H2}" Text="What takes the space (latest backup)"/>
+          </DockPanel>
+          <DockPanel Margin="0,4,0,8">
+            <Button x:Name="FolderUp" Click="FolderUp_Click" Margin="0,0,10,0" ToolTip="Up one folder"><TextBlock Style="{StaticResource Icon}" Text="&#xE74A;"/></Button>
+            <TextBlock x:Name="FolderCrumb" VerticalAlignment="Center" FontFamily="Cascadia Mono, Consolas" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+          <TextBlock Style="{StaticResource Dim}" FontSize="12" Text="Click a folder to look inside. Something big you do not need? Leave it out on the Exclusions page." Margin="0,0,0,6"/>
+          <local:HBarChart x:Name="Folders" Slot="0"/>
+        </StackPanel>
+      </Border>
+
+      <!-- storage -->
+      <Border Style="{StaticResource Card}">
+        <StackPanel>
+          <TextBlock Style="{StaticResource H2}" Text="Storage"/>
+          <TextBlock Text="Google Drive account" Margin="0,8,0,4"/>
+          <Grid Height="14">
+            <Border CornerRadius="4" Background="{DynamicResource CardStrokeColorDefaultBrush}"/>
+            <StackPanel Orientation="Horizontal">
+              <Border x:Name="DriveOther" CornerRadius="4,0,0,4" Background="{StaticResource Idle}" Width="0"/>
+              <Border x:Name="DriveBackup" CornerRadius="0,4,4,0" Width="0" Margin="2,0,0,0"/>
+            </StackPanel>
+          </Grid>
+          <TextBlock x:Name="DriveText" Style="{StaticResource Dim}" FontSize="12" Margin="0,4,0,0"/>
+          <TextBlock Text="External SSD" Margin="0,14,0,4"/>
+          <Grid Height="14">
+            <Border CornerRadius="4" Background="{DynamicResource CardStrokeColorDefaultBrush}"/>
+            <Border x:Name="SsdUsed" CornerRadius="4" HorizontalAlignment="Left" Width="0"/>
+          </Grid>
+          <TextBlock x:Name="SsdText" Style="{StaticResource Dim}" FontSize="12" Margin="0,4,0,0"/>
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>
