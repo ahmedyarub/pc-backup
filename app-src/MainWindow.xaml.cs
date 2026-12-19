@@ -718,32 +718,60 @@ public partial class MainWindow : Window
 
     void LogFind_Changed(object sender, RoutedEventArgs e) => ShowLog();
 
-    void ShowLog()
+    // A TextBox holding tens of MB freezes the window (a dry run once wrote a 40 MB log), so the viewer shows the
+    // end of a big log, and reading, searching and step timing run off the UI thread.
+    const int LogShowChars = 1_000_000, LogMaxMatches = 5000;
+    int logSeq, findSeq;
+
+    async void ShowLog()
     {
         var q = LogFind.Text.Trim();
         bool errs = LogErrorsOnly.IsChecked == true;
-        if (q.Length == 0 && !errs) { LogView.Text = logText; LogView.ScrollToEnd(); return; }
-        var lines = logText.Split('\n').Where(l =>
-            (q.Length == 0 || l.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
-            (!errs || Regex.IsMatch(l, @"ERROR|FAIL|\[WARN\]|failed|error", RegexOptions.IgnoreCase)));
-        LogView.Text = string.Join("\n", lines);
+        var text = logText;
+        int seq = ++findSeq;
+        if (q.Length == 0 && !errs)
+        {
+            if (text.Length > LogShowChars)
+            {
+                int cut = text.IndexOf('\n', text.Length - LogShowChars) + 1;
+                text = $"… showing the last {Fmt.Size(System.Text.Encoding.UTF8.GetByteCount(text.AsSpan(cut)))} of {Fmt.Size(System.Text.Encoding.UTF8.GetByteCount(logText))}. " +
+                       "Search finds lines in the whole log; the logs folder has the full file.\n\n" + text[cut..];
+            }
+            LogView.Text = text; LogView.ScrollToEnd(); return;
+        }
+        var shown = await Task.Run(() =>
+        {
+            var hits = text.Split('\n').Where(l =>
+                (q.Length == 0 || l.Contains(q, StringComparison.OrdinalIgnoreCase)) &&
+                (!errs || Regex.IsMatch(l, @"ERROR|FAIL|\[WARN\]|failed|error", RegexOptions.IgnoreCase))).Take(LogMaxMatches + 1).ToList();
+            return string.Join("\n", hits.Take(LogMaxMatches)) + (hits.Count > LogMaxMatches ? $"\n… only the first {LogMaxMatches} matching lines are shown." : "");
+        });
+        if (seq == findSeq) LogView.Text = shown; // a newer search or another log replaced this one
     }
 
-    void LogList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    async void LogList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (LogList.SelectedItem is not LogItem li) return;
+        int seq = ++logSeq;
+        LogView.Text = "Loading…";
         try
         {
-            using var s = new FileStream(li.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            logText = new StreamReader(s).ReadToEnd();
+            var (text, steps) = await Task.Run(() =>
+            {
+                using var s = new FileStream(li.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var t = new StreamReader(s).ReadToEnd();
+                return (t, StepTimesOf(t));
+            });
+            if (seq != logSeq) return; // another log was picked meanwhile
+            logText = text;
             ShowLog();
-            ShowStepTimes(logText);
+            ShowStepTimes(steps);
         }
-        catch (Exception x) { LogView.Text = x.Message; }
+        catch (Exception x) { if (seq == logSeq) LogView.Text = x.Message; }
     }
 
-    /// <summary>How long each step of the selected run took ("== step" lines up to the next one or "Done:"), as one bar.</summary>
-    void ShowStepTimes(string text)
+    /// <summary>How long each step of a run took ("== step" lines up to the next one or "Done:"). No UI: runs off the UI thread.</summary>
+    static List<(string name, double secs)> StepTimesOf(string text)
     {
         var marks = new List<(TimeSpan at, string name)>();
         TimeSpan dayAdd = TimeSpan.Zero, prev = TimeSpan.Zero;
@@ -754,7 +782,12 @@ public partial class MainWindow : Window
             prev = t;
             marks.Add((t, m.Groups[2].Success ? m.Groups[2].Value.Trim() : ""));
         }
-        var steps = marks.Zip(marks.Skip(1), (a, b) => (a.name, secs: (b.at - a.at).TotalSeconds)).Where(x => x.name.Length > 0).ToList();
+        return marks.Zip(marks.Skip(1), (a, b) => (a.name, secs: (b.at - a.at).TotalSeconds)).Where(x => x.name.Length > 0).ToList();
+    }
+
+    /// <summary>The selected run's step times as one bar.</summary>
+    void ShowStepTimes(List<(string name, double secs)> steps)
+    {
         if (steps.Count < 2 || steps.Sum(x => x.secs) < 1) { StepTimesPanel.Visibility = Visibility.Collapsed; return; }
         // at most 8 colours, in fixed order: the 7 longest steps keep theirs, the rest are folded into "Other steps"
         var keep = steps.OrderByDescending(x => x.secs).Take(steps.Count > 8 ? 7 : 8).ToHashSet();
