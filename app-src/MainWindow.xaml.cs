@@ -153,7 +153,8 @@ public partial class MainWindow : Window
             // restores) and the separate upload of the system images to Drive
             var acts = RunningTask.All();
             ShowActivityBanner(acts);
-            var lines = acts.Select(x => x.Title + (x.Percent is { } xp ? $": {xp:0}%" : "")).ToList();
+            var lines = acts.Select(x => x.Title + (x.Percent is { } xp ? $": {xp:0}%" : "") +
+                                         (x.DoneAt is { } xd ? $", done around {xd:HH:mm}" : "")).ToList();
             bool uploading = lastUpload is { Running: true };
             if (lastUpload is { Running: true } u)
                 lines.Add("Copying the system image to Drive" + (u.Percent is { } up ? $": {up}%" : "") +
@@ -532,15 +533,16 @@ public partial class MainWindow : Window
             foreach (var (src, dst) in work)
             {
                 RestoreStatus.Text = $"Restoring to {dst}…";
-                using var act = new RunningTask("Restoring " + Path.GetFileName(dst.TrimEnd('\\')));
+                using var act = new RunningTask("Restoring " + Path.GetFileName(dst.TrimEnd('\\')), key: null);
                 var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", RepoCfg, "snapshot", "restore", src, dst,
                         // on/off options as --x / --no-x: Kopia 0.23.1 misreads "--x=true" in restore and fails with
                         // "restore requires a source and targetpath or placeholders"
-                        overwrite ? "--overwrite-files" : "--no-overwrite-files", overwrite ? "--no-skip-existing" : "--skip-existing" },
+                        overwrite ? "--overwrite-files" : "--no-overwrite-files", overwrite ? "--no-skip-existing" : "--skip-existing" }
+                        .Concat(KopiaLs.ProgressArgs),
                     line =>
                     {
                         var text = line.TrimStart('\r').Trim();
-                        act.Update(KopiaLs.KopiaPercent(text), text);
+                        act.Update(KopiaLs.KopiaPercent(text), text, KopiaLs.KopiaLeft(text));
                         Dispatcher.BeginInvoke(() => RestoreStatus.Text = text);
                     });
                 if (!r.Ok) { ok = false; RestoreStatus.Text = "Restore failed: " + r.All.Trim().Split('\n').LastOrDefault(); break; }

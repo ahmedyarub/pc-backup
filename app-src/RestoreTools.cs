@@ -89,12 +89,27 @@ static class KopiaLs
         return local.StartsWith(s, StringComparison.OrdinalIgnoreCase) ? local[s.Length..].Replace('\\', '/') : null;
     }
 
+    /// <summary>Kopia restore options that make it print "Processed 5 (1 KB) of 10 (10.5 KB) 105.1 B/s (9.3%) remaining 1m30s." every second.</summary>
+    public static readonly string[] ProgressArgs = { "--progress", "--progress-update-interval=1s" };
+
     /// <param name="announce">show it in the tray (off when it is one step of a task that already shows itself, e.g. the drill)</param>
-    public static async Task<RunResult> Restore(string cfg, string obj, string dest, CancellationToken ct = default, bool announce = true)
+    /// <param name="progress">percentage, Kopia's time left and the progress line, as they come</param>
+    public static async Task<RunResult> Restore(string cfg, string obj, string dest, CancellationToken ct = default, bool announce = true,
+                                                Action<double?, TimeSpan?, string>? progress = null)
     {
-        using var act = announce ? new RunningTask("Restoring " + Path.GetFileName(dest.TrimEnd('\\', '/'))) : null;
-        return await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files" }, // not "=true": Kopia 0.23.1 misreads it
-            line => act?.Update(KopiaPercent(line), line.TrimStart('\r').Trim()), null, ct);
+        using var act = announce ? new RunningTask("Restoring " + Path.GetFileName(dest.TrimEnd('\\', '/')), key: null) : null;
+        var r = await Proc.RunAsync(Paths.Kopia,
+            new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files" }.Concat(ProgressArgs), // not "=true": Kopia 0.23.1 misreads it
+            line =>
+            {
+                var text = line.TrimStart('\r').Trim();
+                double? pct = KopiaPercent(text);
+                TimeSpan? left = KopiaLeft(text);
+                act?.Update(pct, text, left);
+                progress?.Invoke(pct, left, text);
+            }, null, ct);
+        if (r.Ok) act?.Succeeded();
+        return r;
     }
 
     /// <summary>The percentage in a Kopia progress line ("… 34.5%"), if any.</summary>
@@ -102,6 +117,13 @@ static class KopiaLs
     {
         var m = Regex.Match(line, @"(\d+(?:\.\d+)?)%");
         return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? Math.Min(100, v) : null;
+    }
+
+    /// <summary>Kopia's own time left in a restore progress line ("remaining 1m30s"), if any.</summary>
+    public static TimeSpan? KopiaLeft(string line)
+    {
+        var m = Regex.Match(line, @"remaining ((?:\d+(?:\.\d+)?[dhms])+)");
+        return m.Success ? Fmt.ParseDuration(m.Groups[1].Value) : null;
     }
 }
 
@@ -440,8 +462,10 @@ public static class Drill
         Proc.RunAsync("git.exe", new[] { "-c", "safe.directory=*", "-C", dir }.Concat(args));
 
     /// <summary>Restores one random git project from the latest Drive backup to a temporary folder and checks it with git.</summary>
-    public static async Task<bool> Run(Action<string> log, CancellationToken ct = default)
+    /// <param name="progress">overall percentage, time left (when known) and what is happening</param>
+    public static async Task<bool> Run(Action<string> log, CancellationToken ct = default, Action<double?, TimeSpan?, string>? progress = null)
     {
+        progress?.Invoke(1, null, "Looking for git projects");
         var cfg = Paths.DriveConfig;
         var plan = BackupPlan.Load();
         var sources = plan.WindowsSources.ToList();
@@ -474,8 +498,12 @@ public static class Drill
         {
             log($"Restoring {project} ({Fmt.Size(size)}) from the backup of {snap!.When} to {dest}");
             var sw = Stopwatch.StartNew();
-            var rr = await KopiaLs.Restore(cfg, obj!, dest, ct, announce: false);
-            if (!rr.Ok) { log("Restore failed: " + rr.All.Trim()); return Save(false, project, "restore failed", log); }
+            // the restore is most of the drill: 5-90 %, with Kopia's own time left
+            var rr = await KopiaLs.Restore(cfg, obj!, dest, ct, announce: false,
+                progress: (p, left, text) => progress?.Invoke(5 + 0.85 * (p ?? 0), left, $"Restoring {Path.GetFileName(project)}: {text}"));
+            // with --progress the output holds every progress line: keep the last few, where the error is
+            if (!rr.Ok) { log("Restore failed: " + string.Join(" | ", rr.All.Trim().Split('\n').TakeLast(3).Select(x => x.Trim()))); return Save(false, project, "restore failed", log); }
+            progress?.Invoke(90, null, "Checking the restored copy with git fsck");
             log($"   restored in {sw.Elapsed:m\\:ss}");
             var fsck = await Git(dest, "fsck", "--full", "--no-progress");
             log("git fsck: " + (fsck.Ok ? "no problems" : fsck.All.Trim()));

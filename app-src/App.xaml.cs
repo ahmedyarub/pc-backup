@@ -115,10 +115,15 @@ public partial class App : Application
         if (!mine) { Shutdown(0); return; }
         var logFile = Path.Combine(Paths.Logs, $"drill-{DateTime.Now:yyyyMMdd-HHmm}.log");
         bool ok = false;
-        using (var act = new RunningTask("Project restore drill"))
+        // no history key: a drill's length depends on the project it picks; its phases and Kopia give the progress
+        using (var act = new RunningTask("Project restore drill", key: null))
         using (var w = new StreamWriter(logFile, true) { AutoFlush = true })
         {
-            try { ok = await Drill.Run(l => { w.WriteLine($"{DateTime.Now:HH:mm:ss} {l}"); act.Update(null, l.Trim()); }); }
+            try
+            {
+                ok = await Drill.Run(l => w.WriteLine($"{DateTime.Now:HH:mm:ss} {l}"),
+                    progress: (p, left, text) => act.Update(p, text, left));
+            }
             catch (Exception x) { w.WriteLine("ERROR " + x.Message); }
         }
         if (Drill.Load() is { } r) File.WriteAllText(Drill.ResultFile, System.Text.Json.JsonSerializer.Serialize(r with { Log = logFile }));

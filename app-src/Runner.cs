@@ -89,7 +89,7 @@ public sealed record ReportLine(string State, string Text)
 public sealed class Runner
 {
     static readonly Regex Pct = new(@"\((\d+(?:\.\d+)?)%\)|, (\d+)%,", RegexOptions.Compiled);
-    static readonly Regex ToolLeft = new(@"ETA ((?:\d+(?:\.\d+)?[dhms])+)|((?:\d+(?:\.\d+)?[dhms])+) left", RegexOptions.Compiled);
+    static readonly Regex ToolLeft = new(@"ETA ((?:\d+(?:\.\d+)?[dhms])+)|((?:\d+(?:\.\d+)?[dhms])+) left|remaining ((?:\d+(?:\.\d+)?[dhms])+)", RegexOptions.Compiled); // rclone, Kopia snapshot, Kopia restore
     static readonly Regex StepLine = new(@"^(\d\d:\d\d:\d\d) (?:== (.+)|Done: (.+))$", RegexOptions.Compiled);
     double?[] estimates = Array.Empty<double?>();
     double? toolLeft;
@@ -191,9 +191,9 @@ public sealed class Runner
         {
             // progress.json means "a backup is running" to the dashboard and the image watcher: tests and dry runs
             // report to the tray through their own activity file instead
-            activity ??= new RunningTask(Heading(kind, Title(kind)));
+            activity ??= new RunningTask(Heading(kind, Title(kind)), key: null); // the runner keeps its own step history
             activity.Update(prog.Overall, prog.StepCount > 0 ? $"Step {prog.StepIndex + 1} of {prog.StepCount}: {prog.Step}" : prog.Step,
-                            prog.EtaText, force);
+                            eta: prog.EtaText, force: force, doneAt: prog.Eta);
             return;
         }
         if (!force && (DateTime.Now - lastWrite).TotalMilliseconds < 1000) return;
@@ -343,7 +343,7 @@ public sealed class Runner
                     System.Globalization.CultureInfo.InvariantCulture));
             }
             var left = ToolLeft.Match(text);
-            if (left.Success) toolLeft = Fmt.ParseDuration(left.Groups[1].Success ? left.Groups[1].Value : left.Groups[2].Value)?.TotalSeconds;
+            if (left.Success) toolLeft = Fmt.ParseDuration(left.Groups[1].Success ? left.Groups[1].Value : left.Groups[2].Success ? left.Groups[2].Value : left.Groups[3].Value)?.TotalSeconds;
             if (line.StartsWith('\r') || text.Contains(" hashing, ") || text.StartsWith("Transferred:") || (m.Success && text.Contains("ETA "))
                 || VerifyLine.IsMatch(text) || text.StartsWith("Analyzing ")) // "Analyzing <folder>..." per folder from snapshot estimate
             {
