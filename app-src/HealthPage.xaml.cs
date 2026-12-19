@@ -184,7 +184,9 @@ public partial class HealthPage : UserControl
         maintaining = true;
         try
         {
-            var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", Paths.DriveConfig, "maintenance", "run", "--full" });
+            using var act = new RunningTask("Cleaning up the Google Drive backup");
+            var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", Paths.DriveConfig, "maintenance", "run", "--full" },
+                line => act.Update(null, line.Trim()));
             if (!r.Ok) MessageBox.Show(r.All.Trim().Split('\n').LastOrDefault() ?? "failed", "Backup clean-up");
         }
         finally { maintaining = false; await Check(); }

@@ -89,8 +89,20 @@ static class KopiaLs
         return local.StartsWith(s, StringComparison.OrdinalIgnoreCase) ? local[s.Length..].Replace('\\', '/') : null;
     }
 
-    public static async Task<RunResult> Restore(string cfg, string obj, string dest, CancellationToken ct = default) =>
-        await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files=true" }, null, null, ct);
+    /// <param name="announce">show it in the tray (off when it is one step of a task that already shows itself, e.g. the drill)</param>
+    public static async Task<RunResult> Restore(string cfg, string obj, string dest, CancellationToken ct = default, bool announce = true)
+    {
+        using var act = announce ? new RunningTask("Restoring " + Path.GetFileName(dest.TrimEnd('\\', '/'))) : null;
+        return await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", cfg, "snapshot", "restore", obj, dest, "--overwrite-files=true" },
+            line => act?.Update(KopiaPercent(line), line.TrimStart('\r').Trim()), null, ct);
+    }
+
+    /// <summary>The percentage in a Kopia progress line ("… 34.5%"), if any.</summary>
+    public static double? KopiaPercent(string line)
+    {
+        var m = Regex.Match(line, @"(\d+(?:\.\d+)?)%");
+        return m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? Math.Min(100, v) : null;
+    }
 }
 
 // ============================================================ search one backup
@@ -462,7 +474,7 @@ public static class Drill
         {
             log($"Restoring {project} ({Fmt.Size(size)}) from the backup of {snap!.When} to {dest}");
             var sw = Stopwatch.StartNew();
-            var rr = await KopiaLs.Restore(cfg, obj!, dest, ct);
+            var rr = await KopiaLs.Restore(cfg, obj!, dest, ct, announce: false);
             if (!rr.Ok) { log("Restore failed: " + rr.All.Trim()); return Save(false, project, "restore failed", log); }
             log($"   restored in {sw.Elapsed:m\\:ss}");
             var fsck = await Git(dest, "fsck", "--full", "--no-progress");

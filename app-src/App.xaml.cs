@@ -115,9 +115,10 @@ public partial class App : Application
         if (!mine) { Shutdown(0); return; }
         var logFile = Path.Combine(Paths.Logs, $"drill-{DateTime.Now:yyyyMMdd-HHmm}.log");
         bool ok = false;
+        using (var act = new RunningTask("Project restore drill"))
         using (var w = new StreamWriter(logFile, true) { AutoFlush = true })
         {
-            try { ok = await Drill.Run(l => w.WriteLine($"{DateTime.Now:HH:mm:ss} {l}")); }
+            try { ok = await Drill.Run(l => { w.WriteLine($"{DateTime.Now:HH:mm:ss} {l}"); act.Update(null, l.Trim()); }); }
             catch (Exception x) { w.WriteLine("ERROR " + x.Message); }
         }
         if (Drill.Load() is { } r) File.WriteAllText(Drill.ResultFile, System.Text.Json.JsonSerializer.Serialize(r with { Log = logFile }));

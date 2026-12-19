@@ -147,28 +147,53 @@ public partial class MainWindow : Window
         }
         else
         {
-            RunBanner.Visibility = Visibility.Collapsed;
             Taskbar.ProgressState = TaskbarItemProgressState.None;
             if (wasRunning) _ = RefreshAll();
-            // no backup run: the tray shows the separate upload of the system images to Drive, if one is copying
+            // no backup run: the tray and banner show the other long tasks (tests, dry runs, the drill, clean-up,
+            // restores) and the separate upload of the system images to Drive
+            var acts = RunningTask.All();
+            ShowActivityBanner(acts);
+            var lines = acts.Select(x => x.Title + (x.Percent is { } xp ? $": {xp:0}%" : "")).ToList();
+            bool uploading = lastUpload is { Running: true };
             if (lastUpload is { Running: true } u)
+                lines.Add("Copying the system image to Drive" + (u.Percent is { } up ? $": {up}%" : "") +
+                          (u.Left is { } ul ? $", done around {DateTime.Now + ul:HH:mm}" : ""));
+            if (lines.Count > 0)
             {
-                SetTrayProgress(u.Percent ?? 0);
-                SetTrayText("Copying the system image to Google Drive" + (u.Percent is { } up ? $": {up}%" : "") +
-                            (u.Left is { } ul ? $", done around {DateTime.Now + ul:HH:mm}" : ""));
+                // the ring follows the first task that knows its percentage; with none, it spins
+                double? ring = acts.FirstOrDefault(x => x.Percent != null)?.Percent ?? (uploading ? lastUpload!.Percent ?? 0 : null);
+                if (ring is { } rp) SetTrayProgress(rp); else SetTrayBusy();
+                SetTrayText(string.Join("\n", lines));
             }
             else
             {
-                if (wasRunning || wasUploading) { SetTrayText(""); if (!wasRunning) _ = RefreshOverview(); }
+                if (wasRunning || wasBusy) { SetTrayText(""); if (!wasRunning) _ = RefreshOverview(); }
                 SetTrayProgress(null);
             }
-            wasUploading = lastUpload is { Running: true };
+            if (wasUploading && !uploading) _ = RefreshOverview();
+            wasUploading = uploading;
+            wasBusy = lines.Count > 0;
         }
         wasRunning = running;
     }
 
     UploadStatus? lastUpload;
-    bool wasUploading;
+    bool wasUploading, wasBusy;
+
+    /// <summary>The banner for a task other than a backup: the oldest one, with how many others run beside it.</summary>
+    void ShowActivityBanner(List<RunningTask.State> acts)
+    {
+        if (acts.FirstOrDefault() is not { } a) { RunBanner.Visibility = Visibility.Collapsed; return; }
+        RunBanner.Visibility = Visibility.Visible;
+        RunHead.Text = a.Title + (acts.Count > 1 ? $" (and {acts.Count - 1} more task{(acts.Count > 2 ? "s" : "")})" : "");
+        double pct = Math.Clamp(a.Percent ?? 0, 0, 100);
+        RunBarDone.Width = new GridLength(pct, GridUnitType.Star);
+        RunBarLeft.Width = new GridLength(100 - pct, GridUnitType.Star);
+        RunPct.Text = a.Percent is { } ap ? $"{ap:0}%" : "";
+        RunEta.Text = a.Eta;
+        RunEta.Visibility = a.Eta.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RunDetail.Text = a.Detail;
+    }
 
     /// <summary>Veeam's image and its upload to Drive: progress and time left on the System image card.</summary>
     async Task PollImages()
@@ -507,9 +532,15 @@ public partial class MainWindow : Window
             foreach (var (src, dst) in work)
             {
                 RestoreStatus.Text = $"Restoring to {dst}…";
+                using var act = new RunningTask("Restoring " + Path.GetFileName(dst.TrimEnd('\\')));
                 var r = await Proc.RunAsync(Paths.Kopia, new[] { "--config-file", RepoCfg, "snapshot", "restore", src, dst,
                         $"--overwrite-files={(overwrite ? "true" : "false")}", "--skip-existing=" + (overwrite ? "false" : "true") },
-                    line => Dispatcher.BeginInvoke(() => RestoreStatus.Text = line.TrimStart('\r').Trim()));
+                    line =>
+                    {
+                        var text = line.TrimStart('\r').Trim();
+                        act.Update(KopiaLs.KopiaPercent(text), text);
+                        Dispatcher.BeginInvoke(() => RestoreStatus.Text = text);
+                    });
                 if (!r.Ok) { ok = false; RestoreStatus.Text = "Restore failed: " + r.All.Trim().Split('\n').LastOrDefault(); break; }
             }
             if (ok) RestoreStatus.Text = $"Restored to {destDir}";

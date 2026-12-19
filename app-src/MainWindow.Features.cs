@@ -333,9 +333,22 @@ public partial class MainWindow
         }
     }
 
-    void DrawTrayProgress(double? pct)
+    /// <summary>A task that cannot say how far it is: a quarter arc that moves on at each poll.</summary>
+    void SetTrayBusy()
     {
-        int p = pct is { } v ? (int)Math.Clamp(Math.Round(v), 0, 100) : -1;
+        if (tray == null || trayDrawFailed) return;
+        try { DrawTrayProgress(null, (int)(DateTime.Now.TimeOfDay.TotalSeconds / 1.5) % 8 * 45); }
+        catch (Exception x)
+        {
+            trayDrawFailed = true;
+            File.AppendAllText(Path.Combine(Paths.Logs, "app-errors.log"), $"{DateTime.Now:s} tray busy icon: {x}\n");
+        }
+    }
+
+    /// <param name="spin">start angle of a moving quarter arc instead of a percentage (null pct only)</param>
+    void DrawTrayProgress(double? pct, int spin = -1)
+    {
+        int p = pct is { } v ? (int)Math.Clamp(Math.Round(v), 0, 100) : spin >= 0 ? 1000 + spin : -1;
         if (p == trayPct) return;
         trayPct = p;
         trayBase ??= tray.Icon;
@@ -352,7 +365,8 @@ public partial class MainWindow
             using var track = new System.Drawing.Pen(System.Drawing.Color.FromArgb(110, 128, 128, 128), w);
             using var arc = new System.Drawing.Pen(System.Drawing.Color.FromArgb(255, 0x25, 0x7d, 0xe0), w) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
             g.DrawEllipse(track, r);
-            if (p > 0) g.DrawArc(arc, r, -90, 360f * p / 100);
+            if (p >= 1000) g.DrawArc(arc, r, spin - 90, 90);
+            else if (p > 0) g.DrawArc(arc, r, -90, 360f * p / 100);
         }
         var h = bmp.GetHicon();
         tray.Icon = System.Drawing.Icon.FromHandle(h);

@@ -181,11 +181,21 @@ public sealed class Runner
         LogLine?.Invoke(line);
     }
 
+    RunningTask? activity;
+
     void Publish(bool force = false)
     {
         UpdateEta();
         Changed?.Invoke(prog);
-        if (!IsBackup) return; // progress.json means "a backup is running" to the dashboard and the image watcher
+        if (!IsBackup)
+        {
+            // progress.json means "a backup is running" to the dashboard and the image watcher: tests and dry runs
+            // report to the tray through their own activity file instead
+            activity ??= new RunningTask(Heading(kind, Title(kind)));
+            activity.Update(prog.Overall, prog.StepCount > 0 ? $"Step {prog.StepIndex + 1} of {prog.StepCount}: {prog.Step}" : prog.Step,
+                            prog.EtaText, force);
+            return;
+        }
         if (!force && (DateTime.Now - lastWrite).TotalMilliseconds < 1000) return;
         lastWrite = DateTime.Now;
         try { File.WriteAllText(Progress.File, JsonSerializer.Serialize(prog)); } catch { }
@@ -399,6 +409,7 @@ public sealed class Runner
         }, new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
         File.WriteAllText(ResultFile(kind), status);
         if (IsBackup) try { File.Delete(Progress.File); } catch { }
+        activity?.Dispose();
         foreach (var f in new DirectoryInfo(Paths.Logs).GetFiles("*.log").Where(f => f.LastWriteTime < DateTime.Now.AddDays(-90)))
             try { f.Delete(); } catch { }
         log.Dispose();
