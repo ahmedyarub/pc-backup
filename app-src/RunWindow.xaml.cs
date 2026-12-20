@@ -43,6 +43,7 @@ public partial class RunWindow : Window
     /// <summary>Draws what arrived since the last tick: the latest progress, and new log lines in one append.</summary>
     void Flush()
     {
+        ShowIfAsked();
         if (Interlocked.Exchange(ref pendingProg, null) is { } p) Show(p);
         if (pending.IsEmpty) return;
         var fresh = new System.Text.StringBuilder();
@@ -203,12 +204,36 @@ public partial class RunWindow : Window
         }
     }
 
-    void Hide_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+    void Hide_Click(object sender, RoutedEventArgs e) => HideToTray();
     void OpenLog_Click(object sender, RoutedEventArgs e) => Proc.Open(runner.LogPath);
+
+    /// <summary>Written by the dashboard's tray menu ("Show the backup window") to bring a hidden run window back.</summary>
+    public static string ShowFlag => System.IO.Path.Combine(Paths.Root, "show-run.flag");
+
+    /// <summary>
+    /// Off the taskbar entirely when the dashboard's tray icon is there to bring it back (its menu writes ShowFlag; the
+    /// run window may be another account's process under Administrator protection, so a file is the shared channel).
+    /// Without a tray icon to come back from, it minimises instead.
+    /// </summary>
+    void HideToTray()
+    {
+        int me = Environment.ProcessId;
+        bool trayThere = AppSettings.Load().ShowTray && System.Diagnostics.Process.GetProcessesByName("Backup").Any(p => p.Id != me);
+        if (trayThere) Hide(); else WindowState = WindowState.Minimized;
+    }
+
+    void ShowIfAsked()
+    {
+        if (!System.IO.File.Exists(ShowFlag)) return;
+        try { System.IO.File.Delete(ShowFlag); } catch { }
+        Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (running) { e.Cancel = true; WindowState = WindowState.Minimized; }
+        if (running) { e.Cancel = true; HideToTray(); }
         base.OnClosing(e);
     }
 }

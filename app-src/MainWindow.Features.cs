@@ -269,10 +269,11 @@ public partial class MainWindow
 
     WF.NotifyIcon? tray;
     ContextMenu? trayMenu;
-    MenuItem? traySkip;
+    MenuItem? traySkip, trayShowRun;
     bool exiting;
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
 
     void SetupTray()
     {
@@ -294,6 +295,12 @@ public partial class MainWindow
             MenuItem Item(string header, Action act) { var m = new MenuItem { Header = header }; m.Click += (_, _) => act(); return m; }
             trayMenu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint, StaysOpen = false };
             trayMenu.Items.Add(Item("Open Backup", ShowFromTray));
+            trayShowRun = Item("Show the backup window", () =>
+            {
+                AllowSetForegroundWindow(-1); // the run window is another process (and account): let it come to the front
+                File.WriteAllText(RunWindow.ShowFlag, DateTime.Now.ToString("s"));
+            });
+            trayMenu.Items.Add(trayShowRun);
             trayMenu.Items.Add(Item("Back up now", () => BackupNow_Click(this, new RoutedEventArgs())));
             traySkip = new MenuItem { Header = "Skip the next nightly backup", IsCheckable = true };
             traySkip.Click += (_, _) => { Schedule.SkipToday = traySkip.IsChecked; _ = RefreshOverview(); };
@@ -302,6 +309,7 @@ public partial class MainWindow
             trayMenu.Items.Add(Item("Quit", () => { exiting = true; Close(); }));
         }
         traySkip!.IsChecked = Schedule.SkipToday;
+        trayShowRun!.Visibility = File.Exists(Progress.File) ? Visibility.Visible : Visibility.Collapsed;
         // Windows closes a notification-area menu on an outside click only if the app owns the foreground window
         SetForegroundWindow(new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle());
         trayMenu.IsOpen = true;
