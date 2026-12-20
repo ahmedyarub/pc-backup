@@ -411,6 +411,20 @@
               </StackPanel>
             </Border>
 
+            <!-- shown only while Windows' Administrator protection is on (see Account) -->
+            <Border x:Name="ElevatedCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel>
+                  <Ellipse x:Name="ElevatedDot" DockPanel.Dock="Right" Width="10" Height="10" Fill="{StaticResource Idle}" VerticalAlignment="Top" Margin="0,6,0,0"/>
+                  <TextBlock Style="{StaticResource H2}" Text="Elevated backups"/>
+                </DockPanel>
+                <TextBlock Style="{StaticResource Dim}" TextWrapping="Wrap"
+                           Text="Windows' Administrator protection is on: the nightly backup runs elevated as a separate admin account, which needs its own copy of the backup and e-mail passwords. Set them up once (Windows asks for approval)."/>
+                <TextBlock x:Name="ElevatedState" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                <Button Content="Set up elevated backups" Style="{StaticResource Accent}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="ElevatedSetup_Click"/>
+              </StackPanel>
+            </Border>
+
             <Border Style="{StaticResource Card}">
               <StackPanel>
                 <DockPanel>

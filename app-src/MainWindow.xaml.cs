@@ -806,6 +806,36 @@ public partial class MainWindow : Window
     void LogsFolder_Click(object sender, RoutedEventArgs e) => Proc.Open(Paths.Logs);
 
     // ================= settings =================
+    void RefreshElevated()
+    {
+        ElevatedCard.Visibility = Account.AdminProtectionOn ? Visibility.Visible : Visibility.Collapsed;
+        if (!Account.AdminProtectionOn) return;
+        var s = Account.LoadSetup();
+        bool ssdUsed = File.Exists(Paths.SsdConfig), mailUsed = Mailer.Configured;
+        bool ready = s is { Drive: true } && (!ssdUsed || s.Ssd) && (!mailUsed || s.Email);
+        ElevatedDot.Fill = B(s == null || !s.Drive ? "Bad" : ready ? "Good" : "Warn");
+        string Yes(bool b) => b ? "set up" : "not set up";
+        ElevatedState.Text = s == null
+            ? "Not set up yet: the nightly backup cannot run until this is done."
+            : $"Google Drive {Yes(s.Drive)}" + (ssdUsed ? $" · SSD {Yes(s.Ssd)}" : "") + (mailUsed ? $" · e-mail alerts {Yes(s.Email)}" : "") +
+              $" · last set up {s.Made:d MMM HH:mm}";
+    }
+
+    void ElevatedSetup_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Proc.RelaunchElevated("--setup-elevated")) return; // the UAC prompt was declined
+        // the setup window writes elevated-setup.json; show the new state once it has
+        var before = File.Exists(Account.SetupFile) ? File.GetLastWriteTime(Account.SetupFile) : DateTime.MinValue;
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        var until = DateTime.Now.AddMinutes(15);
+        t.Tick += (_, _) =>
+        {
+            if (File.Exists(Account.SetupFile) && File.GetLastWriteTime(Account.SetupFile) > before) RefreshElevated();
+            if (DateTime.Now > until) t.Stop();
+        };
+        t.Start();
+    }
+
     async Task RefreshSettings()
     {
         var s = AppSettings.Load();
@@ -817,6 +847,7 @@ public partial class MainWindow : Window
         TaskState.Text = !t.exists ? "Not scheduled yet: press Save schedule (Windows asks for administrator approval once)."
             : $"Scheduled task: {(t.enabled ? "on" : "off")} · next run {Fmt.When(t.next)} · last run {Fmt.When(t.last)}";
 
+        RefreshElevated();
         RefreshExtras();
         driveConnected = await Kopia.IsConnected(Paths.DriveConfig);
         _ = RefreshSpeed();

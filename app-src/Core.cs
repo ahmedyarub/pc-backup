@@ -19,10 +19,16 @@ public static class Paths
     public static string SkipFile => Path.Combine(Root, "skip-date.txt");
     public static string SsdConfig => Path.Combine(Root, "ssd.config");
     public static string Policies => Path.Combine(Root, "policies.ps1");
-    public static string DriveConfig => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "kopia", "repository.config");
-    static string ScoopApps => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop", "apps");
+    /// <summary>
+    /// The user's own profile, which holds Kopia, rclone and the Drive config. Under Windows' Administrator protection an
+    /// elevated run has another profile (C:\Users\ADMIN_...), so this comes from settings.json, where every unelevated
+    /// start records it (Account.RecordUserHome).
+    /// </summary>
+    public static string UserHome => home.Value;
+    static readonly Lazy<string> home = new(() =>
+        AppSettings.Load().UserHome is { Length: > 0 } h && Directory.Exists(h) ? h : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    public static string DriveConfig => Path.Combine(UserHome, "AppData", "Roaming", "kopia", "repository.config");
+    static string ScoopApps => Path.Combine(UserHome, "scoop", "apps");
     public static string Kopia => Path.Combine(ScoopApps, "kopia", "current", "kopia.exe");
     public static string Rclone => Path.Combine(ScoopApps, "rclone", "current", "rclone.exe");
     public static string Pwsh => FindOnPath("pwsh.exe") ?? "powershell.exe";
@@ -67,6 +73,8 @@ public sealed class AppSettings
     /// <summary>The nightly backup waits (up to 4 h) while Windows reports a metered connection.</summary>
     public bool PauseOnMetered { get; set; } = true;
     public bool ShowTray { get; set; } = true;
+    /// <summary>The user's profile folder, recorded by unelevated starts (see Paths.UserHome).</summary>
+    public string UserHome { get; set; } = "";
 
     public double LimitNow()
     {
@@ -96,6 +104,18 @@ public static class Proc
     public static async Task<RunResult> RunAsync(string file, IEnumerable<string> args,
         Action<string>? onLine = null, IDictionary<string, string>? env = null, CancellationToken ct = default)
     {
+        var argList = args.ToList();
+        if (Account.IsOtherThanUser)
+        {
+            // running as the Administrator-protection admin account (see Account): Kopia gets its repository password
+            // from this account's own Credential Manager, and the user's own tools run as the user
+            if (SameFile(file, Paths.Kopia) && argList.IndexOf("--config-file") is int ci and >= 0 && ci + 1 < argList.Count &&
+                Account.PasswordTarget(argList[ci + 1]) is { } target && Secrets.Load(target) is { Length: > 0 } pw &&
+                env?.ContainsKey("KOPIA_PASSWORD") != true)
+                env = new Dictionary<string, string>(env ?? new Dictionary<string, string>()) { ["KOPIA_PASSWORD"] = pw };
+            if (RunsAsUser(file, argList)) return await RunAsUserAsync(file, argList, onLine, env, ct);
+        }
+
         var psi = new ProcessStartInfo(file)
         {
             UseShellExecute = false, CreateNoWindow = true,
@@ -103,15 +123,39 @@ public static class Proc
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             WorkingDirectory = Paths.Root,
         };
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        foreach (var a in argList) psi.ArgumentList.Add(a);
         if (env != null) foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
 
         using var p = new Process { StartInfo = psi };
+        p.Start();
+        using var reg = ct.Register(() => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } });
+        return await Collect(p.StandardOutput, p.StandardError, async () => { await p.WaitForExitAsync(CancellationToken.None); return p.ExitCode; }, onLine, ct);
+    }
+
+    static bool SameFile(string a, string b) => string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Tools that only exist for the signed-in user: their WSL distro, winget and scoop.</summary>
+    static bool RunsAsUser(string file, List<string> args)
+    {
+        var name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
+        return name is "wsl" or "winget" ||
+               (name is "pwsh" or "powershell" && args.Any(a => a.StartsWith("scoop ", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    static async Task<RunResult> RunAsUserAsync(string file, List<string> args, Action<string>? onLine,
+        IDictionary<string, string>? env, CancellationToken ct)
+    {
+        using var up = UserProcess.Start(file, args, env, Paths.Root);
+        using var reg = ct.Register(up.Kill);
+        return await Collect(new StreamReader(up.StandardOutput, Encoding.UTF8), new StreamReader(up.StandardError, Encoding.UTF8), up.WaitAsync, onLine, ct);
+    }
+
+    static async Task<RunResult> Collect(StreamReader outReader, StreamReader errReader, Func<Task<int>> exit,
+        Action<string>? onLine, CancellationToken ct)
+    {
         var all = new StringBuilder();
         var stdout = new StringBuilder();
         var gate = new object();
-        p.Start();
-        using var reg = ct.Register(() => { try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { } });
         // Kopia and rclone redraw their progress line with '\r', so lines are split on '\r' as well as '\n'.
         // A '\r'-terminated line is passed on with a leading '\r' so callers can tell a progress redraw from output.
         async Task Pump(StreamReader r, bool isOut)
@@ -145,8 +189,9 @@ public static class Proc
                 onLine?.Invoke(s);
             }
         }
-        await Task.WhenAll(Pump(p.StandardOutput, true), Pump(p.StandardError, false), p.WaitForExitAsync(CancellationToken.None));
-        return new RunResult(ct.IsCancellationRequested ? -1 : p.ExitCode, stdout.ToString(), all.ToString());
+        var code = exit();
+        await Task.WhenAll(Pump(outReader, true), Pump(errReader, false), code);
+        return new RunResult(ct.IsCancellationRequested ? -1 : code.Result, stdout.ToString(), all.ToString());
     }
 
     public static Task<RunResult> PwshAsync(string script, IEnumerable<string> args, Action<string>? onLine = null,

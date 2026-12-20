@@ -422,6 +422,7 @@ public sealed class Runner
     {
         PlanSteps(new[] { "Saving the list of installed apps" }.Concat(sources.Select(x => $"Backing up {x}"))
             .Append($"Backing up WSL ({string.Join(", ", wslSources)})").Append("Checking what changed").Append("Uploading system images").ToList());
+        if (Account.ElevatedProblem(Paths.DriveConfig) is { } why) throw new Exception(why);
         if (!await Kopia.IsConnected(Paths.DriveConfig))
             throw new Exception("Google Drive is not set up yet (open Backup > Settings > Google Drive)");
 
@@ -612,8 +613,10 @@ public sealed class Runner
         if (ssd)
         {
             disk = Ssd.FindMarked() ?? throw new Exception("The backup SSD is not connected");
+            if (Account.ElevatedProblem(Paths.SsdConfig) is { } why) throw new Exception(why);
             if (!await Ssd.IsConnectedTo(disk)) throw new Exception($"The SSD ({disk.Name}) is not unlocked yet (External SSD page)");
         }
+        else if (Account.ElevatedProblem(cfg) is { } why) throw new Exception(why);
         else if (!await Kopia.IsConnected(cfg)) throw new Exception("Google Drive is not set up yet");
         var st = await ToolResult(Paths.Kopia, new[] { "--config-file", cfg, "repository", "status" }, ct, echo: false);
         if (!st.Ok) throw new Exception("The backup could not be opened: " + LastLine(st));

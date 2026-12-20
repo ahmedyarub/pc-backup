@@ -31,11 +31,44 @@ public partial class App : Application
             x.Handled = true;
         };
         Directory.CreateDirectory(Paths.Logs);
+        Account.RecordUserHome(); // before anything reads Paths (see Paths.UserHome)
         Theme.Apply(AppSettings.Load().Theme);
 
         var a = e.Args.Select(s => s.ToLowerInvariant()).ToList();
         string? After(string flag) { int i = a.IndexOf(flag); return i >= 0 && i + 1 < a.Count ? a[i + 1] : null; }
         bool headless = a.Contains("--headless");
+
+        if (a.Contains("--setup-elevated"))
+        {
+            var sw = new ElevatedSetupWindow();
+            sw.Closed += (_, _) => Shutdown();
+            sw.Show();
+            return;
+        }
+        if (After("--check-elevated") is { } checkFile)
+        {
+            // what an elevated run can reach, for diagnosis; writes no secrets, only whether each one is there
+            var report = Task.Run(async () =>
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine($"account: {Environment.UserName} · other than the user: {Account.IsOtherThanUser} · admin protection: {Account.AdminProtectionOn}");
+                sb.AppendLine($"user home: {Paths.UserHome} · drive config: {File.Exists(Paths.DriveConfig)} · kopia: {File.Exists(Paths.Kopia)} · rclone: {File.Exists(Paths.Rclone)}");
+                sb.AppendLine($"saved here: drive {Secrets.Load(Account.DriveTarget) is { Length: > 0 }} · ssd {Secrets.Load(Account.SsdTarget) is { Length: > 0 }} · e-mail {Secrets.Load(Mailer.CredTarget) is { Length: > 0 }}");
+                async Task Try(string label, Func<Task<RunResult>> f)
+                {
+                    try { var r = await f(); sb.AppendLine($"{label}: exit {r.Code} · {r.All.Trim().Split('\n').LastOrDefault()?.Trim()}"); }
+                    catch (Exception x) { sb.AppendLine($"{label}: {x.Message}"); }
+                }
+                await Try("wsl whoami", () => Proc.RunAsync("wsl.exe", new[] { "-d", "Ubuntu", "-u", "root", "-e", "sh", "-c", "echo $(whoami) on $(hostname)" }));
+                await Try("winget", () => Proc.RunAsync("winget", new[] { "--version" }));
+                await Try("scoop", () => Proc.RunAsync(Paths.Pwsh, new[] { "-NoProfile", "-Command", "scoop --version" }));
+                await Try("kopia drive status", () => Proc.RunAsync(Paths.Kopia, new[] { "--config-file", Paths.DriveConfig, "repository", "status" }));
+                return sb.ToString();
+            }).Result;
+            File.WriteAllText(checkFile, report);
+            Shutdown();
+            return;
+        }
 
         if (After("--run") is { } run)
         {
