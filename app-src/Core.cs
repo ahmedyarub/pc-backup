@@ -29,7 +29,12 @@ public static class Paths
         AppSettings.Load().UserHome is { Length: > 0 } h && Directory.Exists(h) ? h : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
     public static string DriveConfig => Path.Combine(UserHome, "AppData", "Roaming", "kopia", "repository.config");
     static string ScoopApps => Path.Combine(UserHome, "scoop", "apps");
-    public static string Kopia => Path.Combine(ScoopApps, "kopia", "current", "kopia.exe");
+    /// <summary>
+    /// The app's own Kopia build (build-kopia.ps1: stock Kopia plus kopia-patches\, which make maintenance and long
+    /// repository listings report progress) when it is there, else the scoop one. Same repository format either way.
+    /// </summary>
+    public static string Kopia => File.Exists(CustomKopia) ? CustomKopia : Path.Combine(ScoopApps, "kopia", "current", "kopia.exe");
+    public static string CustomKopia => Path.Combine(Root, "kopia-custom", "kopia.exe");
     public static string Rclone => Path.Combine(ScoopApps, "rclone", "current", "rclone.exe");
     public static string Pwsh => FindOnPath("pwsh.exe") ?? "powershell.exe";
     public static string Script(string name) => Path.Combine(Root, name);

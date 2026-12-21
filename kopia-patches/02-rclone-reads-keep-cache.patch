@@ -1,0 +1,102 @@
+diff --git a/repo/blob/rclone/rclone_storage.go b/repo/blob/rclone/rclone_storage.go
+index 64797bcd..e0249f81 100644
+--- a/repo/blob/rclone/rclone_storage.go
++++ b/repo/blob/rclone/rclone_storage.go
+@@ -62,10 +62,20 @@ func (r *rcloneStorage) ListBlobs(ctx context.Context, blobIDPrefix blob.ID, cb
+ 	return r.Storage.ListBlobs(ctx, blobIDPrefix, cb) //nolint:wrapcheck
+ }
+ 
++// backup-app: reads no longer flush rclone's whole directory cache first. Each flush made the next read re-list the
++// repository's shard folders on the remote: 6-8 s per read on Google Drive against ~2 s for rclone alone, which made
++// restores and maintenance that read many blobs several times slower (measured 2026-12-20 and 2026-12-21). A blob
++// missing from a stale cache (written by another client after this one listed the folder) still shows up: a
++// not-found result flushes the cache and reads once more. Listing still flushes first, so new blobs are always seen.
++
+ func (r *rcloneStorage) GetMetadata(ctx context.Context, b blob.ID) (blob.Metadata, error) {
+-	// flushing dir cache before reading blob
+-	if err := r.forgetVFS(ctx); err != nil {
+-		return blob.Metadata{}, errors.Wrap(err, "error flushing dir cache")
++	bm, err := r.Storage.GetMetadata(ctx, b)
++	if !errors.Is(err, blob.ErrBlobNotFound) {
++		return bm, err //nolint:wrapcheck
++	}
++
++	if ferr := r.forgetVFS(ctx); ferr != nil {
++		return blob.Metadata{}, errors.Wrap(ferr, "error flushing dir cache")
+ 	}
+ 
+ 	//nolint:wrapcheck
+@@ -73,11 +83,17 @@ func (r *rcloneStorage) GetMetadata(ctx context.Context, b blob.ID) (blob.Metada
+ }
+ 
+ func (r *rcloneStorage) GetBlob(ctx context.Context, b blob.ID, offset, length int64, output blob.OutputBuffer) error {
+-	// flushing dir cache before reading blob
+-	if err := r.forgetVFS(ctx); err != nil {
+-		return errors.Wrap(err, "error flushing dir cache")
++	err := r.Storage.GetBlob(ctx, b, offset, length, output)
++	if !errors.Is(err, blob.ErrBlobNotFound) {
++		return err //nolint:wrapcheck
++	}
++
++	if ferr := r.forgetVFS(ctx); ferr != nil {
++		return errors.Wrap(ferr, "error flushing dir cache")
+ 	}
+ 
++	output.Reset()
++
+ 	//nolint:wrapcheck
+ 	return r.Storage.GetBlob(ctx, b, offset, length, output)
+ }
+diff --git a/repo/blob/rclone/rclone_storage_test.go b/repo/blob/rclone/rclone_storage_test.go
+index 346f0f95..d22172b2 100644
+--- a/repo/blob/rclone/rclone_storage_test.go
++++ b/repo/blob/rclone/rclone_storage_test.go
+@@ -146,6 +146,48 @@ func TestRCloneStorage(t *testing.T) {
+ 	blobtesting.AssertConnectionInfoRoundTrips(ctx, t, st)
+ }
+ 
++// backup-app: reads no longer flush rclone's directory cache first, so a blob written by another client into a folder
++// this client has already listed must still be found (the not-found retry flushes and reads again).
++func TestRCloneStorageSeesBlobsFromOtherClient(t *testing.T) {
++	t.Parallel()
++	testutil.ProviderTest(t)
++
++	ctx := testlogging.Context(t)
++	rcloneExe := mustGetRcloneExeOrSkip(t)
++	dataDir := testutil.TempDirectory(t)
++
++	open := func() blob.Storage {
++		st, err := rclone.New(ctx, &rclone.Options{RemotePath: dataDir, RCloneExe: rcloneExe}, true)
++		require.NoError(t, err)
++		t.Cleanup(func() { st.Close(testlogging.ContextForCleanup(t)) })
++
++		return st
++	}
++
++	reader, writer := open(), open()
++
++	require.NoError(t, writer.PutBlob(ctx, "pabc111", gather.FromSlice([]byte{1}), blob.PutOptions{}))
++
++	// the reader lists and reads, so rclone caches the folder without the next blob in it
++	require.NoError(t, reader.ListBlobs(ctx, "p", func(blob.Metadata) error { return nil }))
++
++	var tmp gather.WriteBuffer
++	defer tmp.Close()
++
++	require.NoError(t, reader.GetBlob(ctx, "pabc111", 0, -1, &tmp))
++
++	require.NoError(t, writer.PutBlob(ctx, "pabc222", gather.FromSlice([]byte{2, 2}), blob.PutOptions{}))
++
++	require.NoError(t, reader.GetBlob(ctx, "pabc222", 0, -1, &tmp))
++	require.Equal(t, []byte{2, 2}, tmp.ToByteSlice())
++
++	bm, err := reader.GetMetadata(ctx, "pabc222")
++	require.NoError(t, err)
++	require.EqualValues(t, 2, bm.Length)
++
++	require.ErrorIs(t, reader.GetBlob(ctx, "pabc333", 0, -1, &tmp), blob.ErrBlobNotFound)
++}
++
+ func TestRCloneStorageDirectoryShards(t *testing.T) {
+ 	t.Parallel()
+ 

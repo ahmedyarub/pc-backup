@@ -1,0 +1,124 @@
+diff --git a/repo/blob/sharded/sharded.go b/repo/blob/sharded/sharded.go
+index e0dbdbfd..26badec2 100644
+--- a/repo/blob/sharded/sharded.go
++++ b/repo/blob/sharded/sharded.go
+@@ -5,8 +5,11 @@
+ 	"context"
+ 	"os"
+ 	"path"
++	"strconv"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
++	"time"
+ 
+ 	"github.com/pkg/errors"
+ 	"golang.org/x/sync/errgroup"
+@@ -77,6 +80,14 @@ func (s *Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(b
+ 	finished := make(chan struct{})
+ 	defer close(finished)
+ 
++	// backup-app: a full listing of a remote repository can take many minutes (thousands of shard folders on
++	// Google Drive) with no output at all; report how far it has got every few seconds.
++	var dirsFound, dirsRead, filesFound atomic.Int64
++
++	dirsFound.Store(1)
++
++	go reportListProgress(ctx, finished, &dirsFound, &dirsRead, &filesFound)
++
+ 	var walkDir func(string, string) error
+ 
+ 	walkDir = func(directory, currentPrefix string) error {
+@@ -91,6 +102,8 @@ func (s *Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(b
+ 			return errors.Wrap(err, "error reading directory")
+ 		}
+ 
++		dirsRead.Add(1)
++
+ 		for _, e := range entries {
+ 			if e.IsDir() {
+ 				var match bool
+@@ -106,6 +119,8 @@ func (s *Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(b
+ 					subdir := directory + "/" + e.Name()
+ 					subprefix := currentPrefix + e.Name()
+ 
++					dirsFound.Add(1)
++
+ 					pw.EnqueueFront(ctx, func() error {
+ 						return walkDir(subdir, subprefix)
+ 					})
+@@ -123,6 +138,8 @@ func (s *Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(b
+ 				continue
+ 			}
+ 
++			filesFound.Add(1)
++
+ 			select {
+ 			case result <- blob.Metadata{
+ 				BlobID:    fullID,
+@@ -165,6 +182,45 @@ func (s *Storage) ListBlobs(ctx context.Context, prefix blob.ID, callback func(b
+ 	return eg.Wait()
+ }
+ 
++// listProgressDelay is how long a listing runs before it starts reporting; short listings stay quiet.
++const listProgressDelay = 3 * time.Second
++
++// listProgressInterval is how often a long listing reports.
++const listProgressInterval = 2 * time.Second
++
++// reportListProgress logs "Listing repository folders: 1,234 of 4,103 read, 56,789 files found" every
++// listProgressInterval once a listing has run for listProgressDelay, until finished is closed.
++func reportListProgress(ctx context.Context, finished <-chan struct{}, dirsFound, dirsRead, filesFound *atomic.Int64) {
++	select {
++	case <-finished:
++		return
++	case <-time.After(listProgressDelay):
++	}
++
++	t := time.NewTicker(listProgressInterval)
++	defer t.Stop()
++
++	for {
++		log(ctx).Infof("Listing repository folders: %v of %v read, %v files found",
++			withCommas(dirsRead.Load()), withCommas(dirsFound.Load()), withCommas(filesFound.Load()))
++
++		select {
++		case <-finished:
++			return
++		case <-t.C:
++		}
++	}
++}
++
++func withCommas(n int64) string {
++	s := strconv.FormatInt(n, 10)
++	for i := len(s) - 3; i > 0; i -= 3 {
++		s = s[:i] + "," + s[i:]
++	}
++
++	return s
++}
++
+ // GetMetadata implements blob.Storage.
+ func (s *Storage) GetMetadata(ctx context.Context, blobID blob.ID) (blob.Metadata, error) {
+ 	dirPath, filePath, err := s.GetShardedPathAndFilePath(ctx, blobID)
+diff --git a/repo/maintenance/maintenance_schedule.go b/repo/maintenance/maintenance_schedule.go
+index 545190fc..264b2d7b 100644
+--- a/repo/maintenance/maintenance_schedule.go
++++ b/repo/maintenance/maintenance_schedule.go
+@@ -201,10 +201,15 @@ func ReportRun(ctx context.Context, rep repo.DirectRepositoryWriter, taskType Ta
+ 		Start: rep.Time(),
+ 	}
+ 
++	// backup-app: name each task as it runs, so a caller can show what a long maintenance is doing
++	userLog(ctx).Infof("Maintenance task %v started", taskType)
++
+ 	stats, runErr := run()
+ 
+ 	ri.End = rep.Time()
+ 
++	userLog(ctx).Infof("Maintenance task %v finished in %v", taskType, ri.End.Sub(ri.Start).Round(time.Second))
++
+ 	if runErr != nil {
+ 		ri.Error = runErr.Error()
+ 	} else {

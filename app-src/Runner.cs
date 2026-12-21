@@ -361,10 +361,31 @@ public sealed class Runner
     {
         string? lastProgress = null;
         bool maintenance = false;
+        string? maintTask = null;
+        (DateTime at, long read)? listStart = null;
         var r = await Proc.RunAsync(exe, args, line =>
         {
             var text = line.TrimStart('\r').Trim().TrimStart('|', '/', '-', '\\', '*').Trim();
             if (text.Length == 0) return;
+            // the app's Kopia build (kopia-patches\) reports long repository listings: a progress redraw, not a log line
+            if (ListLine.Match(text) is { Success: true } lm)
+            {
+                long read = ParseCount(lm.Groups[1].Value), found = ParseCount(lm.Groups[2].Value);
+                if (listStart == null || read < listStart.Value.read) listStart = (DateTime.Now, read);
+                var secs = (DateTime.Now - listStart.Value.at).TotalSeconds;
+                double rate = secs > 5 ? (read - listStart.Value.read) / secs : 0;
+                var listLeft = rate > 0 && found > read ? $" · {Fmt.Left(TimeSpan.FromSeconds((found - read) / rate))} left" : "";
+                prog.Detail = lastProgress = (maintenance ? MaintenanceText(maintTask) : "Listing the backup repository") +
+                    $" · {read:N0} of {found:N0} folders ({100.0 * read / Math.Max(1, found):0}%) · {lm.Groups[3].Value} files{listLeft}";
+                Publish();
+                return;
+            }
+            if (MaintTaskLine.Match(text) is { Success: true } tm)
+            {
+                maintenance = true;
+                maintTask = tm.Groups[1].Value;
+                listStart = null;
+            }
             var m = Pct.Match(text);
             if (m.Success)
             {
@@ -391,7 +412,7 @@ public sealed class Runner
                 if (text.StartsWith("Running full maintenance") || text.StartsWith("Running quick maintenance")) maintenance = true;
                 if (maintenance)
                 {
-                    prog.Detail = "Kopia's daily clean-up of the backup repository (no progress figures): " + text.TrimEnd('.');
+                    prog.Detail = MaintenanceText(maintTask) + (maintTask == null ? ": " + text.TrimEnd('.') : "");
                     Publish();
                 }
             }
@@ -399,6 +420,31 @@ public sealed class Runner
         if (lastProgress != null) Log("   " + lastProgress);
         if (!ct.IsCancellationRequested && !r.Ok) Log($"   exit code {r.Code}");
         return r;
+    }
+
+    /// <summary>From the app's Kopia build: "Listing repository folders: 1,234 of 4,103 read, 56,789 files found".</summary>
+    static readonly Regex ListLine = new(@"^Listing repository folders: ([\d,]+) of ([\d,]+) read, ([\d,]+) files found", RegexOptions.Compiled);
+    /// <summary>From the app's Kopia build: "Maintenance task full-delete-blobs started".</summary>
+    static readonly Regex MaintTaskLine = new(@"^Maintenance task (\S+) started", RegexOptions.Compiled);
+
+    static long ParseCount(string s) => long.Parse(s.Replace(",", ""), System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>What Kopia's daily clean-up is doing, in plain words (task names from repo/maintenance).</summary>
+    static string MaintenanceText(string? task)
+    {
+        const string head = "Kopia's daily clean-up of the backup repository";
+        if (task == null) return head + " (no progress figures)";
+        var what = task switch
+        {
+            "snapshot-gc" => "finding data that no backup uses any more",
+            "full-delete-blobs" or "quick-delete-blobs" => "looking for leftover files to delete",
+            "full-rewrite-contents" or "quick-rewrite-contents" => "repacking partly used files",
+            "full-drop-deleted-content" => "dropping deleted data from the index",
+            "extend-blob-retention-time" => "extending file locks",
+            "cleanup-logs" => "removing old Kopia logs",
+            _ => "tidying the index",
+        };
+        return $"{head}: {what}";
     }
 
     /// <summary>Kopia's "snapshot verify" progress, printed as a new line every second.</summary>

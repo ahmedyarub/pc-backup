@@ -15,3 +15,4 @@
 !/app-src/
 /app-src/bin/
 /app-src/obj/
+!/kopia-patches/
