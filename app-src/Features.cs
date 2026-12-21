@@ -172,8 +172,47 @@ public static class Secrets
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CredDelete(string target, int type, int flags);
     [DllImport("advapi32.dll")] static extern void CredFree(IntPtr p);
 
+    // Under Windows' Administrator protection the backup runs as the admin account, and Credential Manager is not one
+    // store there: a UAC-approved start reads the admin account's entries, but the 02:00 scheduled task reads the user's
+    // vault instead (measured 2026-12-21: the passwords saved by the setup window were "missing, 1168" in the task, and
+    // the e-mail entry it found was the user's own from 12/19). So the admin account keeps its passwords in a file that
+    // only it can decrypt (DPAPI, current user), which both kinds of start read the same. Entries found in the vault
+    // are copied there the first time they are read.
+    static string ElevatedFile => Path.Combine(Paths.Root, "elevated-secrets.json");
+    static readonly object fileLock = new();
+
+    static Dictionary<string, string> ReadElevated()
+    {
+        try { return JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(ElevatedFile)) ?? new(); }
+        catch { return new(); }
+    }
+
+    static byte[] Entropy(string target) => Encoding.UTF8.GetBytes("BackupApp/" + target);
+
+    static string? LoadElevated(string target)
+    {
+        lock (fileLock)
+        {
+            if (!ReadElevated().TryGetValue(target, out var b64)) return null;
+            try { return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(Convert.FromBase64String(b64), Entropy(target), System.Security.Cryptography.DataProtectionScope.CurrentUser)); }
+            catch { return null; }
+        }
+    }
+
+    static void SaveElevated(string target, string? secret)
+    {
+        lock (fileLock)
+        {
+            var all = ReadElevated();
+            if (secret == null) all.Remove(target);
+            else all[target] = Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(secret), Entropy(target), System.Security.Cryptography.DataProtectionScope.CurrentUser));
+            File.WriteAllText(ElevatedFile, JsonSerializer.Serialize(all, new JsonSerializerOptions { WriteIndented = true }));
+        }
+    }
+
     public static void Save(string target, string user, string secret)
     {
+        if (Account.IsOtherThanUser) SaveElevated(target, secret);
         var bytes = Encoding.Unicode.GetBytes(secret);
         var blob = Marshal.AllocHGlobal(bytes.Length);
         try
@@ -187,6 +226,15 @@ public static class Secrets
 
     public static string? Load(string target)
     {
+        if (!Account.IsOtherThanUser) return LoadVault(target);
+        if (LoadElevated(target) is { } kept) return kept;
+        var found = LoadVault(target);
+        if (found is { Length: > 0 }) SaveElevated(target, found);
+        return found;
+    }
+
+    static string? LoadVault(string target)
+    {
         if (!CredRead(target, 1, 0, out var p)) return null;
         try
         {
@@ -196,7 +244,11 @@ public static class Secrets
         finally { CredFree(p); }
     }
 
-    public static void Delete(string target) => CredDelete(target, 1, 0);
+    public static void Delete(string target)
+    {
+        if (Account.IsOtherThanUser) SaveElevated(target, null);
+        CredDelete(target, 1, 0);
+    }
 }
 
 // ============================================================ e-mail alerts
