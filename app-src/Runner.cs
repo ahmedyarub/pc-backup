@@ -53,17 +53,16 @@ public sealed class Progress
     /// <summary>Expected end of the current step, when only that can be estimated.</summary>
     public DateTime? StepEta { get; set; }
 
-    /// <summary>Overall percentage: finished steps plus the share of the current one, weighted by expected step length.</summary>
-    public double Overall
+    /// <summary>Overall percentage, set by the runner every second (see Runner.UpdateEta); never goes down during a run.</summary>
+    public double Overall { get; set; }
+
+    /// <summary>Finished steps plus the given share of the current one, weighted by expected step length.</summary>
+    public double WeightedOverall(double stepFraction)
     {
-        get
-        {
-            if (StepCount == 0) return 0;
-            double frac = (Percent ?? 0) / 100.0;
-            if (Weights == null || Weights.Length != StepCount || Weights.Sum() <= 0) return 100.0 * (StepIndex + frac) / StepCount;
-            double done = Weights.Take(StepIndex).Sum() + (StepIndex < Weights.Length ? Weights[StepIndex] * frac : 0);
-            return Math.Min(100, 100.0 * done / Weights.Sum());
-        }
+        if (StepCount == 0) return 0;
+        if (Weights == null || Weights.Length != StepCount || Weights.Sum() <= 0) return 100.0 * (StepIndex + stepFraction) / StepCount;
+        double done = Weights.Take(StepIndex).Sum() + (StepIndex < Weights.Length ? Weights[StepIndex] * stepFraction : 0);
+        return Math.Min(100, 100.0 * done / Weights.Sum());
     }
 
     /// <summary>"about 1 h 10 min left · done around 23:40", or the current step's time left, or "".</summary>
@@ -183,7 +182,14 @@ public sealed class Runner
 
     RunningTask? activity;
 
+    readonly object publishLock = new();
+
     void Publish(bool force = false)
+    {
+        lock (publishLock) PublishLocked(force);
+    }
+
+    void PublishLocked(bool force)
     {
         UpdateEta();
         Changed?.Invoke(prog);
@@ -281,7 +287,13 @@ public sealed class Runner
     void UpdateEta()
     {
         int i = prog.StepIndex;
-        if (prog.StepCount == 0 || i >= estimates.Length) { prog.Eta = prog.StepEta = null; return; }
+        if (prog.StepCount == 0 || i >= estimates.Length)
+        {
+            // tests and dry runs: no step plan from earlier runs, so the tool's own figure is all there is
+            prog.Eta = prog.StepEta = null;
+            prog.Overall = Math.Max(prog.Overall, prog.WeightedOverall((prog.Percent ?? 0) / 100));
+            return;
+        }
         var elapsed = (DateTime.Now - prog.StepStarted).TotalSeconds;
         double? cur = toolLeft;
         if (cur == null && prog.Percent is >= 1 and < 100 && elapsed > 30) cur = elapsed * (100 - prog.Percent.Value) / prog.Percent.Value;
@@ -291,6 +303,22 @@ public sealed class Runner
         bool timed = estimates.Any(e => e != null);
         prog.Eta = cur is { } c2 && timed ? DateTime.Now.AddSeconds(c2 + rest.Sum(r => r ?? 0)) : null;
         prog.UntimedLeft = rest.Count(r => r == null);
+
+        // The share of the current step that is done. Kopia counts files it already has as done at once, so on an
+        // incremental run its own figure races to 100% ("0s left") while hashing, uploading and finishing still take
+        // most of the step: the bar sat still at the step's end (seen 2026-12-21, 09:24). So the time this step took in
+        // earlier runs leads, and the tool's figure only holds it back when the tool is behind. A step running longer
+        // than usual keeps creeping (elapsed against elapsed + 5 s), and a step with neither figure creeps slowly.
+        double? toolFrac = toolLeft is { } tl ? elapsed / (elapsed + Math.Max(tl, 5)) : prog.Percent is { } pc ? pc / 100 : null;
+        double? histFrac = estimates[i] is { } usual ? elapsed / Math.Max(usual, elapsed + 5) : null;
+        double stepFrac = (toolFrac, histFrac) switch
+        {
+            ({ } a, { } b) => Math.Min(a, b),
+            ({ } a, null) => a,
+            (null, { } b) => b,
+            _ => elapsed / (elapsed + 120),
+        };
+        prog.Overall = Math.Max(prog.Overall, prog.WeightedOverall(Math.Clamp(stepFrac, 0, 0.995)));
         if (prog.Eta == null && sizeMode && prog.Weights is { } w && i < w.Length)
         {
             double frac = (prog.Percent ?? 0) / 100, restGb = w.Skip(i + 1).Sum();
@@ -332,6 +360,7 @@ public sealed class Runner
         bool echo = true)
     {
         string? lastProgress = null;
+        bool maintenance = false;
         var r = await Proc.RunAsync(exe, args, line =>
         {
             var text = line.TrimStart('\r').Trim().TrimStart('|', '/', '-', '\\', '*').Trim();
@@ -356,6 +385,15 @@ public sealed class Runner
             {
                 if (lastProgress != null) { Log("   " + lastProgress); lastProgress = null; } // keep the log in order
                 Log("   " + text);
+                // Kopia runs its daily repository clean-up after the day's first snapshot, for 10 minutes or more with no
+                // progress figures (seen 2026-12-21: snapshot done 09:16, clean-up still going at 09:26); say so instead
+                // of leaving the snapshot's "100% · 0s left" line up
+                if (text.StartsWith("Running full maintenance") || text.StartsWith("Running quick maintenance")) maintenance = true;
+                if (maintenance)
+                {
+                    prog.Detail = "Kopia's daily clean-up of the backup repository (no progress figures): " + text.TrimEnd('.');
+                    Publish();
+                }
             }
         }, env, ct);
         if (lastProgress != null) Log("   " + lastProgress);
@@ -381,6 +419,8 @@ public sealed class Runner
     public async Task<bool> RunAsync(CancellationToken ct)
     {
         var failed = new List<string>();
+        // progress moves with time even while a tool prints nothing (Kopia finishing a snapshot, winget, uploads)
+        var tick = new Timer(_ => { if (prog.StepCount > 0) Publish(); }, null, 1000, 1000);
         try
         {
             switch (kind)
@@ -398,6 +438,8 @@ public sealed class Runner
             if (!IsBackup) Report.Add(new ReportLine(ReportLine.Fail, e.Message));
         }
 
+        tick.Dispose();
+        lock (publishLock) { } // let a tick that is mid-publish finish before progress.json is removed below
         Failed = failed.ToArray();
         string result = ct.IsCancellationRequested ? "cancelled" : failed.Count == 0 ? "ok" : "failed: " + string.Join(", ", failed);
         Log($"Done: {result}");
