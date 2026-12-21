@@ -363,6 +363,7 @@ public sealed class Runner
         bool maintenance = false;
         string? maintTask = null;
         (DateTime at, long read)? listStart = null;
+        (DateTime at, long bytes)? rewriteStart = null;
         var r = await Proc.RunAsync(exe, args, line =>
         {
             var text = line.TrimStart('\r').Trim().TrimStart('|', '/', '-', '\\', '*').Trim();
@@ -374,9 +375,25 @@ public sealed class Runner
                 if (listStart == null || read < listStart.Value.read) listStart = (DateTime.Now, read);
                 var secs = (DateTime.Now - listStart.Value.at).TotalSeconds;
                 double rate = secs > 5 ? (read - listStart.Value.read) / secs : 0;
+                if (maintenance) toolLeft = rate > 0 ? (found - read) / rate : null;
                 var listLeft = rate > 0 && found > read ? $" · {Fmt.Left(TimeSpan.FromSeconds((found - read) / rate))} left" : "";
                 prog.Detail = lastProgress = (maintenance ? MaintenanceText(maintTask) : "Listing the backup repository") +
                     $" · {read:N0} of {found:N0} folders ({100.0 * read / Math.Max(1, found):0}%) · {lm.Groups[3].Value} files{listLeft}";
+                Publish();
+                return;
+            }
+            // the same build counts what the clean-up's repacking step has to read, then reports how far it is
+            if (RewriteLine.Match(text) is { Success: true } rm)
+            {
+                long done = ParseCount(rm.Groups[1].Value), total = ParseCount(rm.Groups[2].Value);
+                long doneB = ParseCount(rm.Groups[3].Value), totalB = ParseCount(rm.Groups[4].Value);
+                if (rewriteStart == null || doneB < rewriteStart.Value.bytes) rewriteStart = (DateTime.Now, doneB);
+                var secs = (DateTime.Now - rewriteStart.Value.at).TotalSeconds;
+                double rate = secs > 5 ? (doneB - rewriteStart.Value.bytes) / secs : 0;
+                toolLeft = rate > 0 ? (totalB - doneB) / rate : null;
+                var rwLeft = toolLeft is { } tl && totalB > doneB ? $" · {Fmt.Left(TimeSpan.FromSeconds(tl))} left" : "";
+                prog.Detail = lastProgress = MaintenanceText(maintTask) +
+                    $" · {done:N0} of {total:N0} pieces · {Fmt.Size(doneB)} of {Fmt.Size(totalB)} ({100.0 * doneB / Math.Max(1, totalB):0}%){rwLeft}";
                 Publish();
                 return;
             }
@@ -385,6 +402,10 @@ public sealed class Runner
                 maintenance = true;
                 maintTask = tm.Groups[1].Value;
                 listStart = null;
+                rewriteStart = null;
+                // the snapshot's last "0s left" is not the clean-up's: drop it, so the ETA falls back on how long this
+                // step usually takes (seen 2026-12-21: "done around 09:25" while the clean-up ran until 10:1x)
+                toolLeft = null;
             }
             var m = Pct.Match(text);
             if (m.Success)
@@ -426,6 +447,8 @@ public sealed class Runner
     static readonly Regex ListLine = new(@"^Listing repository folders: ([\d,]+) of ([\d,]+) read, ([\d,]+) files found", RegexOptions.Compiled);
     /// <summary>From the app's Kopia build: "Maintenance task full-delete-blobs started".</summary>
     static readonly Regex MaintTaskLine = new(@"^Maintenance task (\S+) started", RegexOptions.Compiled);
+    /// <summary>From the app's Kopia build: "Rewriting contents: 1,234 of 5,678 done (12,345 of 98,765 bytes)".</summary>
+    static readonly Regex RewriteLine = new(@"^Rewriting contents: ([\d,]+) of ([\d,]+) done \(([\d,]+) of ([\d,]+) bytes\)", RegexOptions.Compiled);
 
     static long ParseCount(string s) => long.Parse(s.Replace(",", ""), System.Globalization.CultureInfo.InvariantCulture);
 

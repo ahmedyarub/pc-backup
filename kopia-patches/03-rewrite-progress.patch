@@ -1,0 +1,261 @@
+diff --git a/repo/maintenance/content_rewrite.go b/repo/maintenance/content_rewrite.go
+index 95d4fa5e..b1c16b1e 100644
+--- a/repo/maintenance/content_rewrite.go
++++ b/repo/maintenance/content_rewrite.go
+@@ -4,9 +4,11 @@
+ 	"context"
+ 	"os"
+ 	"runtime"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
++	"time"
+ 
+ 	"github.com/pkg/errors"
+ 
+@@ -61,13 +63,23 @@ func RewriteContents(ctx context.Context, rep repo.DirectRepositoryWriter, opt *
+ 		contentlog.Log(ctx, log, "Rewriting contents...")
+ 	}
+ 
++	// backup-app: count what this run will go through first (index only, no remote reads), so the
++	// progress lines below can say how far along it is.
++	totalCount, totalBytes := countContentToRewrite(ctx, rep, opt)
++
+ 	cnt := getContentToRewrite(ctx, rep, opt)
+ 
+ 	var (
+ 		toRewrite, retained, rewritten stats.CountSum
+ 		failedCount                    atomic.Uint64
++		doneCount, doneBytes           atomic.Int64
+ 	)
+ 
++	finished := make(chan struct{})
++	defer close(finished)
++
++	go reportRewriteProgress(ctx, finished, totalCount, totalBytes, &doneCount, &doneBytes)
++
+ 	if opt.Parallel == 0 {
+ 		opt.Parallel = runtime.NumCPU() * parallelContentRewritesCPUMultiplier
+ 	}
+@@ -94,6 +106,7 @@ func RewriteContents(ctx context.Context, rep repo.DirectRepositoryWriter, opt *
+ 						logparam.Duration("age", age))
+ 
+ 					retained.Add(int64(c.PackedLength))
++					markDone(&doneCount, &doneBytes, c)
+ 
+ 					continue
+ 				}
+@@ -109,6 +122,8 @@ func RewriteContents(ctx context.Context, rep repo.DirectRepositoryWriter, opt *
+ 				toRewrite.Add(int64(c.PackedLength))
+ 
+ 				if opt.DryRun {
++					markDone(&doneCount, &doneBytes, c)
++
+ 					continue
+ 				}
+ 
+@@ -131,6 +146,8 @@ func RewriteContents(ctx context.Context, rep repo.DirectRepositoryWriter, opt *
+ 				} else {
+ 					rewritten.Add(int64(c.PackedLength))
+ 				}
++
++				markDone(&doneCount, &doneBytes, c)
+ 			}
+ 		})
+ 	}
+@@ -169,39 +186,101 @@ func getContentToRewrite(ctx context.Context, rep repo.DirectRepository, opt *Re
+ 	go func() {
+ 		defer close(ch)
+ 
+-		// get content IDs listed on command line
+-		findContentInfos(ctx, rep, ch, opt.ContentIDs)
++		findContentToRewrite(ctx, rep, opt, func(c contentInfoOrError) { ch <- c })
++	}()
+ 
+-		// add all content IDs from short packs
+-		if opt.ShortPacks {
+-			mp, mperr := rep.ContentReader().ContentFormat().GetMutableParameters(ctx)
+-			if mperr == nil {
+-				threshold := int64(mp.MaxPackSize * shortPackThresholdPercent / 100) //nolint:mnd
+-				findContentInShortPacks(ctx, rep, ch, threshold, opt)
+-			}
++	return ch
++}
++
++// countContentToRewrite returns how many contents (and how many bytes) the run will go through, using the
++// same selection as getContentToRewrite. It only reads the index, which is in memory.
++func countContentToRewrite(ctx context.Context, rep repo.DirectRepository, opt *RewriteContentsOptions) (count, bytes int64) {
++	findContentToRewrite(ctx, rep, opt, func(c contentInfoOrError) {
++		if c.err == nil {
++			count++
++			bytes += int64(c.PackedLength)
+ 		}
++	})
++
++	return count, bytes
++}
+ 
+-		// add all blocks with given format version
+-		if opt.FormatVersion != 0 {
+-			findContentWithFormatVersion(ctx, rep, ch, opt)
++func findContentToRewrite(ctx context.Context, rep repo.DirectRepository, opt *RewriteContentsOptions, emit func(contentInfoOrError)) {
++	// get content IDs listed on command line
++	findContentInfos(ctx, rep, emit, opt.ContentIDs)
++
++	// add all content IDs from short packs
++	if opt.ShortPacks {
++		mp, mperr := rep.ContentReader().ContentFormat().GetMutableParameters(ctx)
++		if mperr == nil {
++			threshold := int64(mp.MaxPackSize * shortPackThresholdPercent / 100) //nolint:mnd
++			findContentInShortPacks(ctx, rep, emit, threshold, opt)
+ 		}
+-	}()
++	}
+ 
+-	return ch
++	// add all blocks with given format version
++	if opt.FormatVersion != 0 {
++		findContentWithFormatVersion(ctx, rep, emit, opt)
++	}
++}
++
++// markDone records one content as handled (rewritten, kept or failed) for the progress lines.
++func markDone(doneCount, doneBytes *atomic.Int64, c contentInfoOrError) {
++	doneCount.Add(1)
++	doneBytes.Add(int64(c.PackedLength))
++}
++
++// rewriteProgressDelay is how long a rewrite runs before it starts reporting; short ones stay quiet.
++const rewriteProgressDelay = 3 * time.Second
++
++// rewriteProgressInterval is how often a long rewrite reports.
++const rewriteProgressInterval = 2 * time.Second
++
++// reportRewriteProgress logs "Rewriting contents: 1,234 of 5,678 done (12,345,678 of 98,765,432 bytes)"
++// every rewriteProgressInterval once a rewrite has run for rewriteProgressDelay, until finished is closed.
++func reportRewriteProgress(ctx context.Context, finished <-chan struct{}, totalCount, totalBytes int64, doneCount, doneBytes *atomic.Int64) {
++	select {
++	case <-finished:
++		return
++	case <-time.After(rewriteProgressDelay):
++	}
++
++	t := time.NewTicker(rewriteProgressInterval)
++	defer t.Stop()
++
++	for {
++		userLog(ctx).Infof("Rewriting contents: %v of %v done (%v of %v bytes)",
++			withCommas(doneCount.Load()), withCommas(totalCount), withCommas(doneBytes.Load()), withCommas(totalBytes))
++
++		select {
++		case <-finished:
++			return
++		case <-t.C:
++		}
++	}
++}
++
++func withCommas(n int64) string {
++	s := strconv.FormatInt(n, 10)
++	for i := len(s) - 3; i > 0; i -= 3 {
++		s = s[:i] + "," + s[i:]
++	}
++
++	return s
+ }
+ 
+-func findContentInfos(ctx context.Context, rep repo.DirectRepository, ch chan contentInfoOrError, contentIDs []content.ID) {
++func findContentInfos(ctx context.Context, rep repo.DirectRepository, emit func(contentInfoOrError), contentIDs []content.ID) {
+ 	for _, contentID := range contentIDs {
+ 		i, err := rep.ContentInfo(ctx, contentID)
+ 		if err != nil {
+-			ch <- contentInfoOrError{err: errors.Wrapf(err, "unable to get info for content %q", contentID)}
++			emit(contentInfoOrError{err: errors.Wrapf(err, "unable to get info for content %q", contentID)})
+ 		} else {
+-			ch <- contentInfoOrError{Info: i}
++			emit(contentInfoOrError{Info: i})
+ 		}
+ 	}
+ }
+ 
+-func findContentWithFormatVersion(ctx context.Context, rep repo.DirectRepository, ch chan contentInfoOrError, opt *RewriteContentsOptions) {
++func findContentWithFormatVersion(ctx context.Context, rep repo.DirectRepository, emit func(contentInfoOrError), opt *RewriteContentsOptions) {
+ 	_ = rep.ContentReader().IterateContents(
+ 		ctx,
+ 		content.IterateOptions{
+@@ -210,14 +289,14 @@ func findContentWithFormatVersion(ctx context.Context, rep repo.DirectRepository
+ 		},
+ 		func(b content.Info) error {
+ 			if int(b.FormatVersion) == opt.FormatVersion && strings.HasPrefix(string(b.PackBlobID), string(opt.PackPrefix)) {
+-				ch <- contentInfoOrError{Info: b}
++				emit(contentInfoOrError{Info: b})
+ 			}
+ 
+ 			return nil
+ 		})
+ }
+ 
+-func findContentInShortPacks(ctx context.Context, rep repo.DirectRepository, ch chan contentInfoOrError, threshold int64, opt *RewriteContentsOptions) {
++func findContentInShortPacks(ctx context.Context, rep repo.DirectRepository, emit func(contentInfoOrError), threshold int64, opt *RewriteContentsOptions) {
+ 	var prefixes []blob.ID
+ 
+ 	if opt.PackPrefix != "" {
+@@ -255,21 +334,21 @@ func(pi content.PackInfo) error {
+ 			if packCountByPrefix[prefix] == 2 {
+ 				// when we encounter the 2nd pack, emit contents from the first one too.
+ 				for _, ci := range firstPackByPrefix[prefix].ContentInfos {
+-					ch <- contentInfoOrError{Info: ci}
++					emit(contentInfoOrError{Info: ci})
+ 				}
+ 
+ 				firstPackByPrefix[prefix] = content.PackInfo{}
+ 			}
+ 
+ 			for _, ci := range pi.ContentInfos {
+-				ch <- contentInfoOrError{Info: ci}
++				emit(contentInfoOrError{Info: ci})
+ 			}
+ 
+ 			return nil
+ 		},
+ 	)
+ 	if err != nil {
+-		ch <- contentInfoOrError{err: err}
++		emit(contentInfoOrError{err: err})
+ 		return
+ 	}
+ }
+diff --git a/repo/maintenance/content_rewrite_test.go b/repo/maintenance/content_rewrite_test.go
+index d08a7c0e..f5b0abe5 100644
+--- a/repo/maintenance/content_rewrite_test.go
++++ b/repo/maintenance/content_rewrite_test.go
+@@ -125,6 +125,9 @@ func (s *formatSpecificTestSuite) TestContentRewrite(t *testing.T) {
+ 
+ 			var stats *maintenancestats.RewriteContentsStats
+ 
++			// backup-app: the progress total must be exactly what the run goes through
++			wantCount, wantBytes := maintenance.CountContentToRewrite(ctx, env.RepositoryWriter, tc.opt)
++
+ 			require.NoError(t, repo.DirectWriteSession(ctx, env.RepositoryWriter, repo.WriteSessionOptions{}, func(ctx context.Context, w repo.DirectRepositoryWriter) error {
+ 				stats, err = maintenance.RewriteContents(ctx, w, tc.opt, maintenance.SafetyNone)
+ 				return err
+@@ -143,6 +146,8 @@ func (s *formatSpecificTestSuite) TestContentRewrite(t *testing.T) {
+ 				require.Nil(t, stats)
+ 			} else {
+ 				require.Equal(t, *tc.stats, *stats)
++				require.Equal(t, stats.ToRewriteContentCount+stats.RetainedContentCount, uint64(wantCount), "progress total count")
++				require.Equal(t, stats.ToRewriteContentSize+stats.RetainedContentSize, uint64(wantBytes), "progress total bytes")
+ 			}
+ 		})
+ 	}
+diff --git a/repo/maintenance/export_backupapp_test.go b/repo/maintenance/export_backupapp_test.go
+new file mode 100644
+index 00000000..26ff5785
+--- /dev/null
++++ b/repo/maintenance/export_backupapp_test.go
+@@ -0,0 +1,4 @@
++package maintenance
++
++// CountContentToRewrite exposes countContentToRewrite to the external tests (backup-app).
++var CountContentToRewrite = countContentToRewrite
