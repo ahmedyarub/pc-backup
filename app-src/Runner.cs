@@ -670,6 +670,7 @@ public sealed class Runner
         var cfg = Paths.DriveConfig;
         var snaps = await Kopia.Snapshots(cfg);
         var night = new NightSummary { Finished = DateTime.Now };
+        var plan = BackupPlan.Load();
         foreach (var src in sources)
         {
             var list = snaps.Where(x => x.SourcePath.TrimEnd('\\') == src.TrimEnd('\\')).OrderByDescending(x => x.Start).ToList();
@@ -679,13 +680,15 @@ public sealed class Runner
             if (list.Count > 1)
             {
                 var prev = list[1];
+                var routine = NightSummary.Routine(plan, src);
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 limit.CancelAfter(TimeSpan.FromMinutes(15));
-                var (items, stats) = await KopiaX.Diff(cfg, prev.RootObj, cur.RootObj, 20000, limit.Token);
+                var (items, stats) = await KopiaX.Diff(cfg, prev.RootObj, cur.RootObj, 20000, limit.Token,
+                    path => { if (routine(path)) ns.RemovedRoutine++; });
                 if (stats != null) { ns.Added = stats.Added; ns.Removed = stats.Removed; ns.Modified = stats.Modified; }
                 else Log($"   {src}: the comparison did not finish");
                 ns.Biggest = items.Where(i => i.Kind != "removed" && i.Size is > 0).OrderByDescending(i => i.Size).Take(8).ToList();
-                Log($"   {src}: {ns.Added:N0} added, {ns.Modified:N0} changed, {ns.Removed:N0} deleted since {prev.When}");
+                Log($"   {src}: {ns.Added:N0} added, {ns.Modified:N0} changed, {ns.Removed:N0} deleted{(ns.RemovedRoutine > 0 ? $" ({ns.RemovedRoutine:N0} of them routine clean-up)" : "")} since {prev.When}");
                 if (stats != null && NightSummary.Judge(ns, prev.Size) is { } why)
                 {
                     night.Suspicious.Add(why);

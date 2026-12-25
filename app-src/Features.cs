@@ -32,8 +32,9 @@ public static class KopiaX
 
     static string Clean(string p) => p.StartsWith("./") ? p[2..] : p;
 
-    /// <summary>What changed between two directory objects (oldest first).</summary>
-    public static async Task<(List<DiffItem> items, DiffStats? stats)> Diff(string cfg, string oldObj, string newObj, int max = 20000, CancellationToken ct = default)
+    /// <summary>What changed between two directory objects (oldest first). <paramref name="onRemoved"/> gets every deleted
+    /// file's path, also past the <paramref name="max"/> listed items.</summary>
+    public static async Task<(List<DiffItem> items, DiffStats? stats)> Diff(string cfg, string oldObj, string newObj, int max = 20000, CancellationToken ct = default, Action<string>? onRemoved = null)
     {
         var items = new List<DiffItem>();
         DiffStats? stats = null;
@@ -42,6 +43,7 @@ public static class KopiaX
             line = line.Trim();
             Match m;
             if (line.StartsWith('{')) { stats = ParseStats(line); return; }
+            if (onRemoved != null && (m = Removed.Match(line)).Success) onRemoved(Clean(m.Groups[1].Value));
             if (items.Count >= max) return;
             if ((m = Added.Match(line)).Success) items.Add(new("added", Clean(m.Groups[1].Value), long.Parse(m.Groups[2].Value), ""));
             else if ((m = Removed.Match(line)).Success) items.Add(new("removed", Clean(m.Groups[1].Value), long.Parse(m.Groups[2].Value), ""));
@@ -329,49 +331,68 @@ public static class Mailer
         t.ToString("ddd, dd MMM yyyy HH:mm:ss ", System.Globalization.CultureInfo.InvariantCulture) +
         (t.Offset < TimeSpan.Zero ? "-" : "+") + t.Offset.ToString("hhmm");
 
-    /// <summary>Sends an alert once per key per day; logs to alerts.log either way.</summary>
-    public static async Task Alert(string key, string subject, string body)
+    static string SentFile => Path.Combine(Paths.Root, "alerts-sent.json");
+
+    static Dictionary<string, string> LoadSent()
     {
-        var sentFile = Path.Combine(Paths.Root, "alerts-sent.json");
-        Dictionary<string, string> sent;
-        try { sent = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(sentFile)) ?? new(); } catch { sent = new(); }
+        try { return JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(SentFile)) ?? new(); } catch { return new(); }
+    }
+
+    /// <summary>The problems that were not e-mailed yet on <paramref name="today"/>.</summary>
+    public static List<Problem> Unsent(IEnumerable<Problem> problems, IReadOnlyDictionary<string, string> sent, string today) =>
+        problems.Where(p => !(sent.TryGetValue(p.Key, out var d) && d == today)).ToList();
+
+    /// <summary>E-mails the problems that were not e-mailed yet today, in one message; logs to alerts.log either way.</summary>
+    public static async Task Alert(List<Problem> problems)
+    {
         var today = DateTime.Today.ToString("yyyy-MM-dd");
-        if (sent.TryGetValue(key, out var d) && d == today) return;
+        var sent = LoadSent().Where(x => x.Value == today).ToDictionary(x => x.Key, x => x.Value);
+        var fresh = Unsent(problems, sent, today);
+        if (fresh.Count == 0) return;
+        var subject = fresh.Count == 1 ? fresh[0].Text : $"{fresh.Count} things need attention";
+        var body = string.Join("\n\n", fresh.Select(p => "• " + p.Text)) + "\n\nOpen the Backup app (Start menu) for details.";
         string outcome;
         if (!Configured) outcome = "not sent (e-mail is not set up)";
         else
         {
-            try { await Send(subject, body); outcome = "sent"; sent[key] = today; }
+            try { await Send(subject, body); outcome = "sent"; foreach (var p in fresh) sent[p.Key] = today; }
             catch (Exception x) { outcome = "FAILED: " + x.Message; }
         }
         File.AppendAllText(Path.Combine(Paths.Logs, "alerts.log"), $"{DateTime.Now:s} {outcome}: {subject}\n");
-        File.WriteAllText(sentFile, JsonSerializer.Serialize(sent));
+        File.WriteAllText(SentFile, JsonSerializer.Serialize(sent));
     }
+}
+
+/// <summary>Something that needs attention. The key names the same problem in every run of the app, whatever its text says
+/// by then ("2 days ago"), so it is e-mailed once a day.</summary>
+public sealed record Problem(string Key, string Text)
+{
+    public override string ToString() => Text;
 }
 
 /// <summary>Backup.exe --watchdog: the daily check that e-mails when something needs attention.</summary>
 public static class Watchdog
 {
-    public static async Task<List<string>> Problems()
+    public static async Task<List<Problem>> Problems()
     {
-        var list = new List<string>();
+        var list = new List<Problem>();
         var last = LastRun.Load(Paths.LastRun);
-        if (last?.Finished is not { } lf) list.Add("The nightly Google Drive backup has never finished.");
+        if (last?.Finished is not { } lf) list.Add(new("never-finished", "The nightly Google Drive backup has never finished."));
         else
         {
             if ((DateTime.Now - lf).TotalHours > 50 && Schedule.PausedUntil == null)
-                list.Add($"The nightly Google Drive backup has not finished since {lf:ddd d MMM HH:mm} ({Fmt.Ago(lf)}).");
+                list.Add(new("not-finished-lately", $"The nightly Google Drive backup has not finished since {lf:ddd d MMM HH:mm} ({Fmt.Ago(lf)})."));
             if (!last.Ok && !last.OnlyImagesFailed && last.Result != "cancelled")
-                list.Add($"The last Google Drive backup ({lf:ddd d MMM HH:mm}) had problems: {last.Plain}.");
+                list.Add(new($"failed:{lf:s}", $"The last Google Drive backup ({lf:ddd d MMM HH:mm}) had problems: {last.Plain}."));
         }
         var ssd = LastRun.Load(Paths.LastSsd);
         if (ssd?.Finished is { } sf && (DateTime.Now - sf).TotalDays > 31)
-            list.Add($"The last full copy on the external SSD is {Fmt.Ago(sf)} old. Plug in the SSD and run a full backup.");
+            list.Add(new("ssd-old", $"The last full copy on the external SSD is {Fmt.Ago(sf)} old. Plug in the SSD and run a full backup."));
         var night = NightSummary.Load();
         if (night?.Suspicious is { Count: > 0 } sus && (DateTime.Now - night.Finished).TotalDays < 2)
-            list.Add("Unusual changes in last night's backup: " + string.Join("; ", sus) + ". The previous version was pinned so it is kept.");
+            list.Add(new($"unusual:{night.Finished:s}", "Unusual changes in last night's backup: " + string.Join("; ", sus) + ". The previous version was pinned so it is kept."));
         if (SsdDevice.Ejected())
-            list.Add("The backup SSD is still plugged in but was ejected (by Veeam or 'Safely remove'). Unplug it and plug it back in.");
+            list.Add(new("ssd-ejected", "The backup SSD is still plugged in but was ejected (by Veeam or 'Safely remove'). Unplug it and plug it back in."));
         await Task.CompletedTask;
         return list;
     }
@@ -381,8 +402,7 @@ public static class Watchdog
         var problems = await Problems();
         File.AppendAllText(Path.Combine(Paths.Logs, "alerts.log"), $"{DateTime.Now:s} watchdog: {(problems.Count == 0 ? "all fine" : string.Join(" | ", problems))}\n");
         if (problems.Count > 0)
-            await Mailer.Alert("watchdog:" + string.Join("|", problems).GetHashCode(), problems.Count == 1 ? problems[0] : $"{problems.Count} things need attention",
-                string.Join("\n\n", problems.Select(p => "• " + p)) + "\n\nOpen the Backup app (Start menu) for details.");
+            await Mailer.Alert(problems);
     }
 }
 
@@ -397,6 +417,8 @@ public sealed class NightSource
     public long Files { get; set; }
     public long Added { get; set; }
     public long Removed { get; set; }
+    /// <summary>The part of Removed that is ordinary clean-up (NightSummary.Routine), not counted as unusual.</summary>
+    public long RemovedRoutine { get; set; }
     public long Modified { get; set; }
     public string Uploaded { get; set; } = "";
     public List<DiffItem> Biggest { get; set; } = new();
@@ -413,11 +435,32 @@ public sealed class NightSummary
     public static NightSummary? Load() { try { return JsonSerializer.Deserialize<NightSummary>(System.IO.File.ReadAllText(File)); } catch { return null; } }
     public void Save() => System.IO.File.WriteAllText(File, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
 
+    /// <summary>
+    /// Tells which deleted files of a source are ordinary clean-up: files the plan leaves out now (a new exclusion rule
+    /// makes them vanish from the backup, not from the disk) and git worktrees of Claude sessions, which are removed whole,
+    /// more than 10,000 files each, when a session is cleaned up.
+    /// </summary>
+    public static Func<string, bool> Routine(BackupPlan plan, string source)
+    {
+        var set = plan.Sets.FirstOrDefault(x => x.Source == source);
+        var matcher = set == null ? null : IgnoreMatcher.For(plan, set);
+        var folders = new Dictionary<string, bool>();
+        return path =>
+        {
+            if (("/" + path).Contains("/.claude/worktrees/")) return true;
+            var dir = path.Contains('/') ? path[..path.LastIndexOf('/')] : "";
+            if (dir.Length == 0 || matcher == null) return false;
+            if (!folders.TryGetValue(dir, out var left)) folders[dir] = left = matcher.Check(dir, true).Excluded;
+            return left;
+        };
+    }
+
     /// <summary>Thresholds for "unusual": far more deletions or changes than a normal night, as a share of the source.</summary>
     public static string? Judge(NightSource s, long prevSize)
     {
         var why = new List<string>();
-        if (s.Removed > 2000 && s.Removed > s.Files * 0.05) why.Add($"{s.Removed:N0} files deleted");
+        var removed = s.Removed - s.RemovedRoutine;
+        if (removed > 2000 && removed > s.Files * 0.05) why.Add($"{removed:N0} files deleted");
         if (s.Modified > 5000 && s.Modified > s.Files * 0.10) why.Add($"{s.Modified:N0} files changed");
         if (prevSize > 0 && s.Size - prevSize > Math.Max(20_000_000_000, prevSize / 5)) why.Add($"grew by {Fmt.Size(s.Size - prevSize)}");
         if (prevSize > 0 && prevSize - s.Size > Math.Max(5_000_000_000, prevSize / 10)) why.Add($"shrank by {Fmt.Size(prevSize - s.Size)}");
