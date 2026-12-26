@@ -50,6 +50,8 @@ the system-image upload. After each nightly run the app compares it with the nig
 version if many files vanished or the size jumped.
 
 The scheduled task runs `Backup.exe --run drive --scheduled` (countdown, then the backup); `--run ssd` is the SSD backup.
+When a scheduled run ends (also when it was paused, skipped, cancelled or failed) it starts the task `\WindowsUpgrader\Nightly`
+([windows-upgrader](https://github.com/ahmedyarub/windows-upgrader)), which updates the PC only if tonight's `last-run.json` says `ok`.
 The `.ps1` scripts still work on their own and go into the SSD's restore kit together with the app.
 
 Google sign-in: use your own OAuth client (Google Cloud project, Drive API enabled, OAuth client of type

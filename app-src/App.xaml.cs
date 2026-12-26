@@ -188,6 +188,21 @@ public partial class App : Application
         Shutdown(ok ? 0 : 1);
     }
 
+    /// <summary>
+    /// Hands over to Windows Upgrader (E:\windows_upgrader) at the end of every nightly run, whatever its result: it reads
+    /// last-run.json itself and skips the updates unless tonight's backup is good. Its task runs without administrator rights,
+    /// which a process started directly from here would inherit.
+    /// </summary>
+    static void StartUpdates()
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe", @"/Run /TN \WindowsUpgrader\Nightly")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        var error = p.StandardError.ReadToEnd().Trim();
+        p.WaitForExit();
+        if (p.ExitCode != 0) File.AppendAllText(Path.Combine(Paths.Logs, "skipped.log"), $"{DateTime.Now:s} updates not started: {error}\n");
+    }
+
     async Task Worker(RunKind kind, bool scheduled)
     {
         // Backups need administrator rights for Windows shadow copies (consistent copies of open, locked files).
@@ -218,6 +233,7 @@ public partial class App : Application
                 if (Schedule.PausedUntil is { } until)
                 {
                     File.AppendAllText(Path.Combine(Paths.Logs, "skipped.log"), $"{DateTime.Now:s} skipped (paused until {until:yyyy-MM-dd})\n");
+                    StartUpdates();
                     Shutdown(0);
                     return;
                 }
@@ -225,6 +241,7 @@ public partial class App : Application
                 {
                     File.Delete(Paths.SkipFile);
                     File.AppendAllText(Path.Combine(Paths.Logs, "skipped.log"), $"{DateTime.Now:s} skipped (set in the app)\n");
+                    StartUpdates();
                     Shutdown(0);
                     return;
                 }
@@ -234,6 +251,7 @@ public partial class App : Application
                 {
                     File.WriteAllText(Paths.LastRun, System.Text.Json.JsonSerializer.Serialize(
                         new { result = "cancelled", finished = DateTime.Now.ToString("s"), log = "" }));
+                    StartUpdates();
                     Shutdown(0);
                     return;
                 }
@@ -245,7 +263,11 @@ public partial class App : Application
         win.Show();
         bool ok = await win.Start();
         runLock.ReleaseMutex();
-        if (scheduled) try { await Watchdog.Run(); } catch { }
+        if (scheduled)
+        {
+            try { await Watchdog.Run(); } catch { }
+            StartUpdates();
+        }
         if (win.IsVisible) win.Closed += (_, _) => Shutdown(ok ? 0 : 1);
         else Shutdown(ok ? 0 : 1);
     }
